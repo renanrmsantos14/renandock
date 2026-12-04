@@ -165,7 +165,7 @@ pub fn acquire_app(app: &str, message: &str) -> Role {
         Ok(h) => {
             // Primary may still be starting its pipe: retry briefly.
             for _ in 0..40 {
-                if send(&pipe_name, message) {
+                if send(&pipe_name, message, false) {
                     unsafe {
                         let _ = CloseHandle(h);
                     }
@@ -184,14 +184,22 @@ pub fn acquire_app(app: &str, message: &str) -> Role {
 /// answered at once, and one whose every instance is taken at this moment is waited for, at most [`BUSY_TRIES`] times
 /// [`BUSY_WAIT_MS`].
 pub fn send_to(app: &str, message: &str) -> bool {
-    send(&names_for(app).1, message)
+    send(&names_for(app).1, message, false)
+}
+
+/// [`send_to`], and the receiving process may take the foreground for what the message asks (`AllowSetForegroundWindow` for the
+/// pipe's server, given before the write). For a message that opens a window the user is waiting for: this process has the right,
+/// as the one in front; without it the other process's window opens behind this one (DirectLook's preview behind the file manager,
+/// seen on the runner on 04/12/2026).
+pub fn send_to_foreground(app: &str, message: &str) -> bool {
+    send(&names_for(app).1, message, true)
 }
 
 /// How long one wait for a free instance of a busy pipe may take, and how many such waits a send makes.
 const BUSY_WAIT_MS: u32 = 200;
 const BUSY_TRIES: u32 = 5;
 
-fn send(pipe: &str, message: &str) -> bool {
+fn send(pipe: &str, message: &str, foreground: bool) -> bool {
     let w = wide(pipe);
     unsafe {
         // A BUSY PIPE IS NOT AN ABSENT ONE. The server accepts a client on the one instance that listens and makes the next
@@ -211,6 +219,14 @@ fn send(pipe: &str, message: &str) -> bool {
                 Err(_) => return false,
             }
         };
+        if foreground {
+            use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+            use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+            let mut pid = 0u32;
+            if GetNamedPipeServerProcessId(h, &mut pid).is_ok() && pid != 0 {
+                let _ = AllowSetForegroundWindow(pid);
+            }
+        }
         let mut bytes = message.as_bytes().to_vec();
         bytes.push(b'\n');
         let ok = WriteFile(h, Some(&bytes), None, None).is_ok();

@@ -38,6 +38,11 @@ pub enum Msg {
 }
 
 impl Msg {
+    /// Whether the message can open a preview window: then DirectLook gets the right to come forward (see `send`).
+    pub fn opens_window(&self) -> bool {
+        matches!(self, Msg::Show(..) | Msg::Toggle(..))
+    }
+
     pub fn encode(&self) -> String {
         let opts = |o: &ShowOpts| [(o.topmost, "top"), (o.pin, "pin")].iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect::<Vec<_>>().join(",");
         match self {
@@ -130,7 +135,14 @@ pub fn exe() -> Option<PathBuf> {
 pub fn send(msg: Msg, start: bool) {
     std::thread::spawn(move || {
         let text = msg.encode();
-        if rf_win::single_instance::send_to(&app_name(), &text) {
+        // a preview the user asked for comes in front of this window: a DirectLook already running is another process, not in
+        // front, and Windows put its new window behind ours (a process started by us, below, has the right already)
+        let sent = if msg.opens_window() {
+            rf_win::single_instance::send_to_foreground(&app_name(), &text)
+        } else {
+            rf_win::single_instance::send_to(&app_name(), &text)
+        };
+        if sent {
             return;
         }
         if !start {
@@ -158,6 +170,15 @@ mod tests {
 
     use super::{Msg, ToApp};
     use crate::look::ShowOpts;
+
+    #[test]
+    fn only_the_messages_that_show_a_preview_ask_for_the_foreground() {
+        assert!(Msg::Show(PathBuf::from(r"C:\a.png"), ShowOpts::default()).opens_window());
+        assert!(Msg::Toggle(PathBuf::from(r"C:\a.png")).opens_window());
+        for m in [Msg::Follow(PathBuf::from(r"C:\a.png")), Msg::Close, Msg::Reload, Msg::Quit, Msg::Wake, Msg::TrayAgain] {
+            assert!(!m.opens_window(), "{m:?}");
+        }
+    }
 
     #[test]
     fn messages_round_trip() {
