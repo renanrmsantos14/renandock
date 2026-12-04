@@ -9,7 +9,7 @@
 # não estão no Linux. O código Rust é o mesmo nos dois alvos (nada aqui depende de target_env), então os erros de Rust são os mesmos.
 # Não gera executável nem roda teste: isso continua no CI. A 1ª vez instala o mingw e o alvo (~1 min) e compila tudo (~3 min).
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(git rev-parse --show-toplevel)"
 if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
   echo "instalando o mingw (gcc-mingw-w64-x86-64)..."
   (apt-get install -y -q gcc-mingw-w64-x86-64 || { apt-get update -q && apt-get install -y -q gcc-mingw-w64-x86-64; }) >/dev/null
