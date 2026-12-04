@@ -158,8 +158,16 @@ impl LookManager {
             Ok(h) => {
                 // opened without the focus (the program in front keeps the keyboard), the window still comes on top of it: a
                 // DirectLook that was already running is not the program in front, and Windows left its window behind (04/12/2026)
-                if !s.look_focus_on_open {
+                // (once now and once after the window is on the screen: GPUI shows it after this, and a show can put it back)
+                if !s.look_focus_on_open && !topmost {
                     let _ = h.update(cx, |_, window, _| rf_win::look::win::raise(window::hwnd_of(window)));
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(std::time::Duration::from_millis(120)).await;
+                        cx.update(|cx| {
+                            let _ = h.update(cx, |_, window, _| rf_win::look::win::raise(window::hwnd_of(window)));
+                        });
+                    })
+                    .detach();
                 }
                 Self::global(cx).active = Some(h);
                 Self::report_windows(cx);
