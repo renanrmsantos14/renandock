@@ -9,8 +9,10 @@ name: CI
 # "build-release". Here ARM64 is only type-checked, which still runs the build scripts and the C code (ring) for that target.
 on:
   pull_request:
-    # Docs-only changes compile nothing (rf-mac and macos/ are not in this workspace).
-    paths-ignore: ["**.md", "docs/**", "macos/**", "crates/rf-mac/**", ".signpath/**", "LICENSE"]
+    # Docs-only changes compile nothing (rf-mac and macos/ are not in this workspace). Nor do the UI proof's scripts and the
+    # workflows that only run on Windows by themselves (ui-proof, diag): they have their own runs. (tools/gpustress is a crate.)
+    paths-ignore: ["**.md", "docs/**", "macos/**", "crates/rf-mac/**", ".signpath/**", "LICENSE", "tools/ui-proof/**", "tools/*.ps1",
+                   ".github/workflows/ui-proof*.yml", ".github/workflows/diag-*.yml"]
   workflow_dispatch:
   schedule:
     - cron: "23 6 * * *"
