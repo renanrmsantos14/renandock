@@ -156,6 +156,11 @@ impl LookManager {
             cx.new(|cx| LookWindow::new(path, topmost, viewer, prepared, window, cx))
         }) {
             Ok(h) => {
+                // opened without the focus (the program in front keeps the keyboard), the window still comes on top of it: a
+                // DirectLook that was already running is not the program in front, and Windows left its window behind (04/12/2026)
+                if !s.look_focus_on_open {
+                    let _ = h.update(cx, |_, window, _| rf_win::look::win::raise(window::hwnd_of(window)));
+                }
                 Self::global(cx).active = Some(h);
                 Self::report_windows(cx);
                 if slow {
