@@ -1,13 +1,13 @@
 # Menu Iniciar refeito do zero
 
 - Nível: 2 (refazer do zero o painel Iniciar: ~5,7 mil linhas em `crates/rf-app/src/dock/start*.rs` e `crates/rf-win/src/dock/start*.rs`, pedido ainda vago)
-- Etapa: 4 de 7 Go
-- Próximo passo: Renan dar o Go no card · com você
+- Etapa: 5 de 7 Construir
+- Próximo passo: tarefa 1 (casca nova) · sozinho
 - Branch e PR: t3/redesenhar-menu-iniciar-windows · ainda não
 - Protótipo: 3 variações mostradas em 05/12/2026 (A faixa de fixados, B mais usados automático, C sem apps) + estado digitando; escolhida B (`prototipo-b.html`)
-- Go: pendente
+- Go: 05/12/2026 17:31 por Renan (clique no card)
 - PROD: ainda não
-- Atualizado: 05/12/2026 17:30
+- Atualizado: 05/12/2026 17:31
 
 ## Antes (print de 05/12/2026)
 - Busca em pílula no topo; "Fixado" com botão "Todos ›"; sem fixados, o texto de ajuda passa da borda e é cortado.
