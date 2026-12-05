@@ -39,8 +39,8 @@ pub const USED_TILE_H: f32 = 76.0;
 pub const USED_ICON: f32 = 36.0;
 /// The one line that stands in the strip while no app was used yet.
 pub const USED_EMPTY_H: f32 = 32.0;
-/// A row of the quick folders.
-pub const FOLDER_ROW_H: f32 = 40.0;
+/// The row of the quick folders: a chip is 34 px high, with a little room under it.
+pub const FOLDER_ROW_H: f32 = 36.0;
 /// Room left under the last section, above the line over the bottom row.
 pub const BODY_BOTTOM: f32 = 12.0;
 /// The bottom row (the account, the gear, the power buttons), without the line above it.
@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(bare, 24.0 + 44.0 + 24.0 + 28.0 + 32.0 + 12.0 + 1.0 + 48.0);
         assert!(bare < home_height(8, false, 3, false));
         // each part adds its own room
-        assert!(home_height(8, true, 3, false) > home_height(8, false, 3, false));
+        assert_eq!(home_height(8, true, 3, false) - home_height(8, false, 3, false), SECTION_GAP + HEAD_H + FOLDER_ROW_H);
         assert_eq!(home_height(8, false, 3, true) - home_height(8, false, 3, false), NOTICE_H);
         // the fullest home still fits the panel at full height
         assert!(home_height(8, true, REC_MAX / REC_COLS, true) <= PANEL_MAX_H);

@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rf_win::dock::clock;
 use rf_win::dock::startrecent::{self, Pick, Source, When};
 use rf_win::dock::startused;
+use rf_win::known::KnownFolder;
 use rf_win::toasts::{self, Ago};
 
 use super::*;
@@ -32,6 +33,34 @@ fn read_used() -> Vec<AppEntry> {
     let apps = quick_search::apps();
     let dock = startused::dock_ids(&crate::dock::own_pins::effective_pins(), &apps);
     startused::rank(&quick_search::app_usage(), &apps, &dock).into_iter().filter_map(|id| apps.iter().find(|a| a.id == id).cloned()).collect()
+}
+
+/// The quick folders, in the order of the chips.
+const QUICK_FOLDERS: [KnownFolder; 4] = [KnownFolder::Downloads, KnownFolder::Documents, KnownFolder::Desktop, KnownFolder::Pictures];
+
+/// A quick folder as the home draws it: which of the known folders it is and where it is on this PC.
+#[derive(Clone)]
+pub(super) struct FolderEntry {
+    pub kind: KnownFolder,
+    pub path: PathBuf,
+}
+
+/// The chip's text: the folder's name in the app's language (the Turkish texts are the keys of the translation table).
+fn folder_label(kind: KnownFolder) -> &'static str {
+    match kind {
+        KnownFolder::Downloads => t!("İndirilenler"),
+        KnownFolder::Documents => t!("Belgeler"),
+        KnownFolder::Desktop => t!("Masaüstü"),
+        KnownFolder::Pictures => t!("Resimler"),
+        // (not a quick folder: the chips are `QUICK_FOLDERS`)
+        other => other.title(),
+    }
+}
+
+/// Where the quick folders are now (the shell's known folders, `rf_win::known`), those that exist only: a folder that was removed or
+/// moved to a drive that is gone has no chip. Blocks (the shell, the disk): a worker thread.
+fn read_folders() -> Vec<FolderEntry> {
+    QUICK_FOLDERS.iter().filter_map(|&kind| kind.path().filter(|p| p.is_dir()).map(|path| FolderEntry { kind, path })).collect()
 }
 
 /// The account picture's size on the screen.
@@ -150,14 +179,29 @@ impl StartView {
         }));
     }
 
+    /// Starts reading the quick folders for this opening; the chips of the last opening stay until the reading comes.
+    pub(super) fn load_folders(&mut self, cx: &mut Context<Self>) {
+        let work = cx.background_spawn(async move { read_folders() });
+        self._folders_task = Some(cx.spawn(async move |this, cx| {
+            let read = work.await;
+            let _ = this.update(cx, |me, cx| {
+                if !me.shown {
+                    return;
+                }
+                me.folders = read;
+                me.refit(cx);
+                cx.notify();
+            });
+        }));
+    }
+
     /// The height the content needs now (`startpage::home_height`), or the full height while something is typed (the results need the
     /// room). The window is given it by `panel::start_height`, which also holds it to the room above the island.
     pub fn content_height(&self) -> f32 {
         if !self.query.trim().is_empty() {
             return page::PANEL_MAX_H;
         }
-        // (the quick folders are task 3's: no row of theirs yet)
-        page::home_height(self.used.len(), false, self.rec_shown().div_ceil(page::REC_COLS), self.notice.is_some())
+        page::home_height(self.used.len(), !self.folders.is_empty(), self.rec_shown().div_ceil(page::REC_COLS), self.notice.is_some())
     }
 
     /// Places the window again when the content's height is no longer the one it was given. Not while the panel is hidden.
@@ -177,20 +221,35 @@ impl StartView {
         if self.recs_wanted && self.recs_loaded { self.recs.len().min(page::REC_MAX) } else { 0 }
     }
 
-    /// How many things each section of the home has, for the keyboard (`startpage::Counts`). The strips of the most used apps and of the
-    /// quick folders are empty until their tasks fill them.
+    /// How many things each section of the home has, for the keyboard (`startpage::Counts`).
     pub(super) fn home_counts(&self) -> page::Counts {
-        page::Counts { used: self.used.len().min(page::USED_COLS), folders: 0, recs: self.rec_shown() }
+        page::Counts { used: self.used.len().min(page::USED_COLS), folders: self.folders.len().min(page::FOLDER_COLS), recs: self.rec_shown() }
     }
 
-    /// Enter or a click on a thing of a strip: an app of the most used (opens it, or shows its folder with Ctrl). The quick folders have
-    /// no content yet (task 3).
+    /// Enter or a click on a thing of a strip: an app of the most used (opens it, or shows its folder with Ctrl), or a quick folder
+    /// (opens it in renandock; Ctrl makes no difference).
     pub(super) fn activate_slot(&mut self, spot: Spot, how: How, cx: &mut Context<Self>) {
-        if let Spot { zone: page::Zone::Used, index } = spot
-            && let Some(app) = self.used.get(index).cloned()
-        {
-            self.activate_app(app, how, cx);
+        match spot {
+            Spot { zone: page::Zone::Used, index } => {
+                if let Some(app) = self.used.get(index).cloned() {
+                    self.activate_app(app, how, cx);
+                }
+            }
+            Spot { zone: page::Zone::Folders, index } => self.open_quick_folder(index, cx),
+            _ => {}
         }
+    }
+
+    /// A quick folder was chosen: renandock shows it (a new tab in the one that runs, or it starts) and the panel closes.
+    pub(super) fn open_quick_folder(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.live() {
+            return;
+        }
+        let Some(folder) = self.folders.get(index) else { return };
+        let path = folder.path.to_string_lossy().into_owned();
+        Self::let_it_come_forward();
+        crate::dock::actions::run_renandock(vec![path]);
+        self.finish(cx);
     }
 
     /// Enter, Ctrl+Enter or a click on a recommended entry: open the document, or show it in its folder.
@@ -282,9 +341,42 @@ impl StartView {
         Some(v_flex().w_full().flex_shrink_0().child(head).child(body).into_any_element())
     }
 
-    /// The quick folders (a slot: task 3 draws them here, `page::FOLDER_COLS` to a row, `Spot::folder(i)` for the cursor).
-    fn render_folders(&mut self, _pal: Palette, _theme: ThemePalette, _cx: &mut Context<Self>) -> Option<AnyElement> {
-        None
+    /// The quick folders: the heading, then one row of chips (an amber folder and the name), `page::FOLDER_COLS` at most. Nothing
+    /// while no folder exists (`Spot::folder(i)` is the keyboard cursor).
+    fn render_folders(&mut self, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.folders.is_empty() {
+            return None;
+        }
+        let text = pal.text().hsla();
+        let (fill, hover, sel_fill, accent) = (pal.field_fill().hsla(), pal.hover_fill().hsla(), theme.selection, theme.accent);
+        let amber: Hsla = gpui::rgb(0xE0A92A).into();
+        let mut row = h_flex().w_full().h(px(page::FOLDER_ROW_H)).items_center().gap(px(8.));
+        for (i, entry) in self.folders.iter().take(page::FOLDER_COLS).enumerate() {
+            let selected = self.spot == Some(Spot::folder(i));
+            row = row.child(
+                h_flex()
+                    .id(("folder", i))
+                    .h(px(34.))
+                    .px(px(12.))
+                    .gap(px(8.))
+                    .items_center()
+                    .flex_shrink_0()
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(if selected { accent } else { gpui_kit::transparent_black() })
+                    .cursor_pointer()
+                    .bg(if selected { sel_fill } else { fill })
+                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    .child(Icon::new(L::Folder).size(px(16.)).text_color(amber))
+                    .child(div().text_size(px(13.)).text_color(text).whitespace_nowrap().child(folder_label(entry.kind)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if this.click_allowed() {
+                            this.open_quick_folder(i, cx)
+                        }
+                    })),
+            );
+        }
+        Some(v_flex().w_full().flex_shrink_0().child(div().h(px(page::HEAD_H)).flex().items_center().child(heading(t!("Klasörler"), text))).child(row).into_any_element())
     }
 
     /// "Önerilenler": the documents opened most recently, two to a row (task 4 slims this down).

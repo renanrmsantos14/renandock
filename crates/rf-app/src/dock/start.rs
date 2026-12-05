@@ -179,6 +179,9 @@ pub struct StartView {
     /// until the new reading comes), and the height the window was last given.
     used: Vec<AppEntry>,
     _used_task: Option<Task<()>>,
+    /// The quick folders of the home that exist on this PC (read at each opening, in the order of the chips).
+    folders: Vec<home::FolderEntry>,
+    _folders_task: Option<Task<()>>,
     sized_h: f32,
 
     // the interface
@@ -435,6 +438,8 @@ impl StartView {
             _recs_task: None,
             used: Vec::new(),
             _used_task: None,
+            folders: Vec::new(),
+            _folders_task: None,
             sized_h: PANEL_H,
             input,
             placeholder_short: false,
@@ -510,6 +515,7 @@ impl StartView {
         self.load_data(cx);
         self.load_recs(cx);
         self.load_used(cx);
+        self.load_folders(cx);
         // (the window is placed from the content it has at this point; the readings that come later place it again)
         self.sized_h = super::panel::start_height(self.content_height(), cx);
         cx.notify();
@@ -607,6 +613,7 @@ impl StartView {
         self.trim_icons_on_hide();
         self._recs_task = None;
         self._used_task = None;
+        self._folders_task = None;
         self.reset_query(window, cx);
         cx.notify();
     }
