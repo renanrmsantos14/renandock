@@ -234,7 +234,11 @@ pub fn last_row_spot(order: &[Zone; 4], counts: Counts) -> Option<Spot> {
 
 /// The item of a zone with `n` items, entered from a row above (`from_above`) or below, from column `col` of a row of `from_cols`
 /// slots: the slot under (or over) the same place across the row, held to the items there are.
+/// The bottom row is always entered on the gear: an arrow followed by Enter must never lock or suspend the session.
 fn land(col: usize, from_cols: usize, n: usize, to_cols: usize, from_above: bool) -> usize {
+    if to_cols == FOOTER_ITEMS && n == FOOTER_ITEMS {
+        return 0;
+    }
     let to_col = ((col * 2 + 1) * to_cols / (from_cols * 2)).min(to_cols - 1);
     let row = if from_above { 0 } else { (n - 1) / to_cols };
     (row * to_cols + to_col).min(n - 1)
@@ -384,7 +388,7 @@ mod tests {
     fn the_arrows_walk_from_the_first_section_through_the_others_to_the_bottom_row() {
         // Down from the strip's first app: the folders, then the recents, then the bottom row, each under the same place
         let seen = walk(&TOP, FULL, Some(Spot::used(0)), &[Move::Down, Move::Down, Move::Down, Move::Down, Move::Down, Move::Down]);
-        assert_eq!(seen, [Some(Spot::folder(0)), Some(Spot::rec(0)), Some(Spot::rec(2)), Some(Spot::rec(4)), Some(Spot::foot(1)), Some(Spot::foot(1))], "the bottom row is the end: it holds");
+        assert_eq!(seen, [Some(Spot::folder(0)), Some(Spot::rec(0)), Some(Spot::rec(2)), Some(Spot::rec(4)), Some(Spot::foot(0)), Some(Spot::foot(0))], "the bottom row is the end: it holds");
         // and Up retraces it, ending on the strip (column 1 of 4 is column 3 of 8)
         let back = walk(&TOP, FULL, Some(Spot::foot(0)), &[Move::Up, Move::Up, Move::Up, Move::Up, Move::Up, Move::Up]);
         assert_eq!(back, [Some(Spot::rec(4)), Some(Spot::rec(2)), Some(Spot::rec(0)), Some(Spot::folder(1)), Some(Spot::used(3)), Some(Spot::used(3))]);
@@ -396,9 +400,11 @@ mod tests {
         assert_eq!(step_home(&TOP, FULL, Some(Spot::used(7)), Move::Down), Some(Spot::folder(3)));
         assert_eq!(step_home(&TOP, FULL, Some(Spot::folder(3)), Move::Down), Some(Spot::rec(1)));
         assert_eq!(step_home(&TOP, FULL, Some(Spot::used(1)), Move::Down), Some(Spot::folder(0)));
-        // the bottom row's five buttons against the recents' two columns: the left column lands on the first power button, the right one further right
-        assert_eq!(step_home(&TOP, FULL, Some(Spot::rec(4)), Move::Down), Some(Spot::foot(1)));
-        assert_eq!(step_home(&TOP, FULL, Some(Spot::rec(5)), Move::Down), Some(Spot::foot(3)));
+        // the bottom row is always entered on the gear, never on a power button (Down and Enter must not lock the session)
+        assert_eq!(step_home(&TOP, FULL, Some(Spot::rec(4)), Move::Down), Some(Spot::foot(0)));
+        assert_eq!(step_home(&TOP, FULL, Some(Spot::rec(5)), Move::Down), Some(Spot::foot(0)));
+        assert_eq!(step_home(&TOP, FULL, Some(Spot::used(7)), Move::PageDown), Some(Spot::foot(0)));
+        assert_eq!(step_home(&BELOW, FULL, Some(Spot::used(7)), Move::Up), Some(Spot::foot(0)));
         // Up from the bottom row's right end enters the last row of the recents on the right
         assert_eq!(step_home(&TOP, FULL, Some(Spot::foot(4)), Move::Up), Some(Spot::rec(5)));
         // a row with fewer items than slots: held to the items there are
@@ -409,7 +415,7 @@ mod tests {
     #[test]
     fn a_section_with_nothing_in_it_is_skipped() {
         let no_files = Counts { used: 8, folders: 4, recs: 0 };
-        assert_eq!(step_home(&TOP, no_files, Some(Spot::folder(1)), Move::Down), Some(Spot::foot(1)));
+        assert_eq!(step_home(&TOP, no_files, Some(Spot::folder(3)), Move::Down), Some(Spot::foot(0)));
         assert_eq!(step_home(&TOP, no_files, Some(Spot::foot(0)), Move::Up), Some(Spot::folder(0)));
         // nothing but the bottom row: it is all there is
         let bare = Counts::default();

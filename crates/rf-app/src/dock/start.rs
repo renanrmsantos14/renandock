@@ -473,6 +473,8 @@ impl StartView {
         self.sel_ix = 0;
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         super::panel::set_typed("", cx);
+        // (the field's Change event finds the query already empty and does not refit: the home is shorter than the results)
+        self.refit(cx);
     }
 
     fn focus_field(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1124,7 +1126,9 @@ impl StartView {
             cx.stop_propagation();
             return;
         }
-        self.notice = None;
+        if self.notice.take().is_some() {
+            self.refit(cx);
+        }
         let footer = self.settings_focus.is_focused(window) || self.power_focus.iter().any(|f| f.is_focused(window));
 
         // the power menu and the app menu take the keys while they are open
