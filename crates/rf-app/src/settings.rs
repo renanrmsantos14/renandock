@@ -2223,6 +2223,25 @@ impl Settings {
     }
 }
 
+/// The dock process writes `notif_rules` too (a rule chosen on a pop-up, a program adopted as "only the bell"), and this process
+/// never reads the file again: its page showed the old rules, and its next change of one rule wrote the whole old table back over
+/// the dock's. Takes the rules the file has now (`fresh`/`file` from [`Settings::load_followed`]) unless they changed here since
+/// `before` was taken, and moves the baseline of that one key. `true` when the rules changed.
+pub fn follow_notif_rules(cx: &mut App, before: &BTreeMap<String, NotifRule>, fresh: Settings, file: toml::Table) -> bool {
+    let mine = &cx.global::<Settings>().notif_rules;
+    if mine != before || *mine == fresh.notif_rules {
+        return false;
+    }
+    cx.global_mut::<Settings>().notif_rules = fresh.notif_rules;
+    if let Some(base) = BASELINE.lock().as_mut() {
+        match file.get("notif_rules") {
+            Some(v) => base.insert("notif_rules".into(), v.clone()),
+            None => base.remove("notif_rules"),
+        };
+    }
+    true
+}
+
 /// What this process last knew the settings file to hold (see [`Settings::save`]); `None` before the first `load`.
 static BASELINE: crate::settings_merge::BaselineCell = parking_lot::Mutex::new(None);
 

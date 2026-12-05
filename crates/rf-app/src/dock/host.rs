@@ -1713,6 +1713,8 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     // the bell's dot follows its setting
     super::notif_state::sync(cx);
     super::banner_life::sync(cx);
+    // (the pop-ups on the screen follow their settings too: size, place, how many)
+    super::notif_popup_view::refresh(cx);
     // (read by every island's next look at its backdrop)
     super::backdrop::set_adaptive(cx.global::<Settings>().dock_adaptive_tone);
     // (the previews' size is read when one opens)
@@ -1973,6 +1975,10 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
             None
         }
     };
+    // Windows' pop-up banners a crash left switched off go back first, whatever islands this dock has (no right island: no bell, but the
+    // end-of-session restore must still be armed and a journal found). Before the ways out below: a dock that leaves for want of a
+    // monitor or an island must not leave the programs silenced.
+    super::banner_life::recover();
     let area = system.as_ref().and_then(|s| s.placement_area()).or_else(|| rf_win::dock::primary_monitor().map(|m| (m, m.work)));
     let Some((monitor, area)) = area else {
         log::error!("dock: this session has no monitor to put the dock on");
@@ -2058,9 +2064,6 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     }
     // the clock's panel and the bell's panel (each only when its setting is on)
     super::panel::init_extra(cx);
-    // Windows' pop-up banners a crash left switched off go back first, whatever islands this dock has (no right island: no bell, but the
-    // end-of-session restore must still be armed and a journal found)
-    super::banner_life::recover();
     // what the right island's symbols follow all the time (sound, network)
     if let Some(right) = sys_right {
         // (the bell's dot: a count of the notifications, followed only with the setting on)

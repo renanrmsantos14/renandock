@@ -2123,7 +2123,8 @@ impl Workspace {
                 for after in [LOOK_OPENING_DELAY, LOOK_OPENING_MAX] {
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(after).await;
-                        let _ = this.update(cx, |_, cx| cx.notify());
+                        // (every window: the sign is drawn from a global, and another window that drew it meanwhile kept it for good)
+                        let _ = this.update(cx, |_, cx| cx.refresh_windows());
                     })
                     .detach();
                 }

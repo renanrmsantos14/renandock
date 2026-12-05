@@ -48,12 +48,15 @@ jobs:
       - name: Cenários
         id: pick
         shell: bash
+        env:
+          # (pelo ambiente, não colado no script: uma aspa digitada no campo quebrava o passo)
+          INPUT_CENARIOS: ${{ github.event.inputs.cenarios }}
         run: |
           if [ "${GITHUB_REF_NAME}" = main ]; then
             echo "main: só aquece o cache"; echo "warm=1" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if [ -n "${{ github.event.inputs.cenarios }}" ]; then
-            list="${{ github.event.inputs.cenarios }}"
+          if [ -n "$INPUT_CENARIOS" ]; then
+            list="$INPUT_CENARIOS"
           else
             changed=$(git diff --name-only origin/main...HEAD)
             echo "$changed"
@@ -85,6 +88,7 @@ jobs:
         if: steps.pick.outputs.list != ''
         shell: powershell
         run: |
+          $semPrint = @()
           foreach ($c in '${{ steps.pick.outputs.list }}'.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) {
             $env:OUT = "D:\proof\$c"
             New-Item -ItemType Directory -Force $env:OUT | Out-Null
@@ -93,16 +97,20 @@ jobs:
             & ".\tools\ui-proof\$c.ps1"
             Get-Process renandock, directlook -ErrorAction SilentlyContinue | Stop-Process -Force
             Start-Sleep 2
+            if (-not (Get-ChildItem "D:\proof\$c" -Filter *.png -ErrorAction SilentlyContinue)) { $semPrint += $c }
           }
+          # (cenário sem nenhum print é prova que não aconteceu: o passo falha em vez de sair verde; os prints dos outros saem igual)
+          if ($semPrint) { Write-Host "::error::cenário sem print: $($semPrint -join ', ')"; exit 1 }
 
+      # (!cancelled: um push novo cancela esta prova; com always() ela ainda publicava e comentava prints parciais do commit velho)
       - uses: actions/upload-artifact@v4
-        if: always() && steps.pick.outputs.list != ''
+        if: ${{ !cancelled() && steps.pick.outputs.list != '' }}
         with:
           name: ui-proof
           path: D:\proof
 
       - name: Publicar prints no PR
-        if: always() && steps.pick.outputs.list != ''
+        if: ${{ !cancelled() && steps.pick.outputs.list != '' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
