@@ -225,6 +225,14 @@ impl LookManager {
         Self::with_active(cx, |_, _, _| ()).is_some()
     }
 
+    /// Any preview window on the screen, the pinned ones too (`is_visible` is only the active one). What the idle clock asks: a
+    /// pinned preview is not in `active`, and leaving after the idle time closed it, a playing video included.
+    pub fn has_windows(cx: &mut App) -> bool {
+        Self::report_windows(cx); // drops the pinned ones that were closed
+        let m = Self::global(cx);
+        m.active.is_some() || !m.pinned.is_empty()
+    }
+
     pub fn current_path(cx: &mut App) -> Option<PathBuf> {
         Self::with_active(cx, |v, _, _| v.path.clone())
     }

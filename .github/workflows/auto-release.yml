@@ -57,10 +57,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -qam "chore(release): versão $versao [skip ci]"
-          git tag -a "v$versao" -m "RenanDock $versao"
           # O push com o token do Actions não dispara outro workflow (sem laço); o release vem pelo dispatch abaixo.
+          # (a tag só depois do rebase: criada antes, ficava no commit antigo quando outro merge entrava no meio, e o release
+          # compilava sem ele; --atomic: main e tag sobem juntas ou nenhuma, sem tag órfã que faria a próxima pular uma versão)
           git pull -q --rebase origin main
-          git push -q origin HEAD:main "v$versao"
+          git tag -a "v$versao" -m "RenanDock $versao"
+          git push -q --atomic origin HEAD:main "refs/tags/v$versao"
           echo "versao=$versao" >> "$GITHUB_OUTPUT"
       - name: Disparar o release na tag
         env:

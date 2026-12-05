@@ -371,6 +371,11 @@ fn sync(cx: &mut App) {
     .detach();
 }
 
+/// The settings were read again: the cards on the screen are laid out anew (size, place, how many).
+pub fn refresh(cx: &mut App) {
+    sync(cx);
+}
+
 fn on_window_close(cx: &mut App) {
     notif_popups::clear(cx);
 }
@@ -457,6 +462,18 @@ fn place(cx: &mut App) {
         PopupPlace::Dock => preview::above_icon((glass.left + glass.right) / 2, glass.top, size, scale, dock, work),
         corner => corner_rect(corner == PopupPlace::TopRight, size, scale, work, glass, vertical, dock),
     };
+    // More cards than the room has (a low screen, a big size): the oldest go, as above the most shown. Without this the last rows
+    // fell below the room and were cut to nothing, and at the dock the last row is the newest card.
+    let (row, gap) = (dpx(look.card_h(), scale).max(1), dpx(GAP, scale));
+    // (a fifth of a row of slack: the block's height is rounded once and the rows one by one, a few pixels apart at 125 % or 175 %)
+    let fit = (((stack.bottom - stack.top + gap) as f32 / (row + gap) as f32 + 0.2).floor() as usize).max(1);
+    if n > fit {
+        for &id in &ids[..n - fit] {
+            notif_popups::dismiss(id, cx);
+        }
+        // (the dismissal changes the queue, which lays the rest out)
+        return;
+    }
     let mut rects = Vec::with_capacity(n);
     for (i, &id) in ids.iter().enumerate() {
         let top = stack.top + dpx(card_top(at, i, &heights), scale);
@@ -1059,7 +1076,8 @@ impl Render for CardView {
                                         )
                                     })
                                     // "more" only under the pointer: it opens the rule buttons, which are never shown without it
-                                    .when(hot, |d| {
+                                    // (not for a notification whose program Windows did not name: there is no rule to save for it)
+                                    .when(hot && !toast.app_id.trim().is_empty(), |d| {
                                         d.child(round("np-more", L::Ellipsis, menu).on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                             cx.stop_propagation();
                                             menu_cards.update(cx, |c, cx| c.toggle_menu(id, cx));

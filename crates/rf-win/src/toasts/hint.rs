@@ -151,6 +151,8 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
         let mut paused = false;
         // (when the bell's panel last closed, seconds since 1970: the first read after it still announces what came after it)
         let mut since: Option<i64> = None;
+        // (full reads in a row that gave nothing, see below)
+        let mut failed_reads = 0u8;
         let mut next_probe = Instant::now();
         loop {
             let probing = full && !paused && wal.is_some();
@@ -229,14 +231,25 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
                                 since = None;
                                 f
                             } else {
-                                first_read = true;
-                                since = None;
+                                // (`first_read` stays as it is: Windows' banners are still silenced through a passing loss of the
+                                // access, so a notification that arrives before the next good read must be announced by it, not
+                                // swallowed by a read that only fills `seen`; what is too old is left out by its age)
                                 Vec::new()
                             };
+                            failed_reads = 0;
                             log::debug!("notifications: full read, access {:?}, {} in the list, {} new", s.access, s.toasts.len(), fresh.len());
                             let apps = s.toasts.iter().map(|t| t.app_id.clone()).collect();
                             let ids = s.toasts.iter().map(|t| t.id).collect();
                             on_full(FullRead { access: s.access, apps, ids, fresh });
+                        } else {
+                            // the list cannot be had although the access is there (Windows' notification service is restarting, or
+                            // gone): once is a passing error, twice in a row is told as "unavailable", so the app gives Windows its
+                            // banners back instead of keeping them silenced with no pop-up of ours to stand in
+                            failed_reads = failed_reads.saturating_add(1);
+                            if failed_reads == 2 {
+                                log::warn!("notifications: the list could not be read twice in a row; told as unavailable");
+                                on_full(FullRead { access: Access::Unavailable, apps: Vec::new(), ids: Vec::new(), fresh: Vec::new() });
+                            }
                         }
                     } else if let Some(c) = read(&mut last_read) {
                         tell(c, &mut last);

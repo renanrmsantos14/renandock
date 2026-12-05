@@ -14,7 +14,8 @@ if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
   echo "instalando o mingw (gcc-mingw-w64-x86-64)..."
   (apt-get install -y -q gcc-mingw-w64-x86-64 || { apt-get update -q && apt-get install -y -q gcc-mingw-w64-x86-64; }) >/dev/null
 fi
-# (o rustc da VM pode ser mais velho que o do CI e que o pedido por alguma dependência: usa o stable mais novo)
-rustup toolchain list | grep -q '^stable' || rustup toolchain install stable --profile minimal >/dev/null
+# (o rustc da VM pode ser mais velho que o do CI e que o pedido por alguma dependência: instala ou atualiza o stable;
+# sem o `install` incondicional, um stable velho já instalado ficava como estava e o cargo recusava a dependência)
+rustup toolchain install stable --profile minimal --no-self-update >/dev/null 2>&1 || echo "aviso: não deu para atualizar o stable; seguindo com o instalado" >&2
 rustup target list --installed --toolchain stable | grep -q x86_64-pc-windows-gnu || rustup target add --toolchain stable x86_64-pc-windows-gnu >/dev/null
 exec cargo +stable check --tests --workspace --locked --target x86_64-pc-windows-gnu --message-format short "$@"

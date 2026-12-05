@@ -201,7 +201,7 @@ fn idle_from_now(cx: &mut App) {
     let at = touch(cx);
     cx.spawn(async move |cx| {
         cx.background_executor().timer(IDLE_TRIM).await;
-        let still = cx.update(|cx| cx.default_global::<Idle>().0 == at && !LookManager::is_visible(cx));
+        let still = cx.update(|cx| cx.default_global::<Idle>().0 == at && !LookManager::has_windows(cx));
         if !still {
             return;
         }
@@ -209,7 +209,7 @@ fn idle_from_now(cx: &mut App) {
         cx.background_executor().timer(IDLE_QUIT.saturating_sub(IDLE_TRIM)).await;
         cx.update(|cx| {
             let same = cx.default_global::<Idle>().0 == at;
-            let visible = LookManager::is_visible(cx);
+            let visible = LookManager::has_windows(cx);
             if leaves_when_idle(same, visible, cx.global::<LookSettings>().stays_alone()) {
                 log::info!("look: idle for {} min with nothing to do, leaving", IDLE_QUIT.as_secs() / 60);
                 handle(Msg::Quit, cx);
