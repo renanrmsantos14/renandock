@@ -7,6 +7,7 @@
 //! * `ping`    - "are you there?" (the answer is only that the pipe could be written to)
 //! * `reload`  - the settings file changed: read it again
 //! * `stop`    - undo everything and exit
+//! * `start`   - a test copy only (`RENANDOCK_CONFIG_DIR` set): open or close the Start panel, as the island's logo does
 //! * `size <stamp> <permille> <0|1>` - the Dock page's slider moved (1: it was let go): follow it now, without waiting for the file
 //!   (`rf_win::dock::size_live`)
 //!
@@ -31,6 +32,9 @@ pub enum Command {
     /// A test run only (a dock started with `RENANDOCK_TOASTS_FAKE`, whose notifications are made up): open or close the bell's
     /// panel. The bell itself follows the real pointer and buttons, so a script cannot press it.
     ToggleNotifications,
+    /// A test copy only (`RENANDOCK_CONFIG_DIR` set): open or close the Start panel on the home monitor, as the island's logo does. The
+    /// UI proof's click on the logo depends on where the dock lands on the runner's screen; this does not.
+    ToggleStart,
     /// "ping", the hello of a second `--dock` launch, or anything unknown: nothing to do.
     Nothing,
 }
@@ -40,6 +44,7 @@ pub fn parse_command(line: &str) -> Command {
         "stop" => Command::Stop,
         "reload" => Command::Reload,
         "notifications" if rf_win::toasts::fake_from_env().is_some() => Command::ToggleNotifications,
+        "start" if std::env::var_os("RENANDOCK_CONFIG_DIR").is_some_and(|d| !d.is_empty()) => Command::ToggleStart,
         other => rf_win::dock::size_live::parse_message(other).map_or(Command::Nothing, Command::Size),
     }
 }

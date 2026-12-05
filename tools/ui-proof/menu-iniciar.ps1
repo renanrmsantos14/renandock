@@ -1,6 +1,7 @@
 ﻿# Prova de UI: menu Iniciar novo (busca primeiro, Mais usados, pastas rápidas, Recentes, conta na busca, teclado, energia com confirmação).
 # Chamado por .github/workflows/ui-proof.yml com $env:OUT (prints e logs) e $env:RENANDOCK_CONFIG_DIR. Salvo em UTF-8 com BOM.
-# O painel abre pelo clique no logo da ilha esquerda do dock (o mesmo caminho da pessoa); sem gancho novo no app.
+# O painel abre pela mensagem `start` no pipe do dock (só numa cópia de teste); o clique no logo fica de reserva, porque a posição do
+# dock na tela do runner varia.
 $ErrorActionPreference = 'Continue'
 New-Item -ItemType Directory -Force $env:OUT, $env:RENANDOCK_CONFIG_DIR | Out-Null
 $exe = Resolve-Path target\debug\renandock.exe
@@ -9,7 +10,7 @@ $say = Resolve-Path target\debug\examples\dock_say.exe
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @'
 using System; using System.Runtime.InteropServices; using System.Collections.Generic;
-public static class W {
+public static class MenuWin {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
   public static void Click(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(900); mouse_event(2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(60); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
@@ -29,7 +30,7 @@ public static class W {
   }
 }
 '@
-[W]::SetProcessDPIAware() | Out-Null
+[MenuWin]::SetProcessDPIAware() | Out-Null
 $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $gs = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero); $scale = $gs.DpiX / 96.0; $gs.Dispose()
 "tela $($b.Width)x$($b.Height) escala $scale"
@@ -47,12 +48,12 @@ function Dock { Start-Process $exe -ArgumentList '--dock' -NoNewWindow -PassThru
 function Stop-Dock { & $say stop; Start-Sleep 4 }
 function Wait-Up($p, $secs) {
   $end = (Get-Date).AddSeconds($secs)
-  while ((Get-Date) -lt $end -and -not [W]::Rects($p.Id)) { Start-Sleep -Milliseconds 250 }
+  while ((Get-Date) -lt $end -and -not [MenuWin]::Rects($p.Id)) { Start-Sleep -Milliseconds 250 }
   Start-Sleep 4
 }
 # o painel é a janela nova do dock com a largura do painel (642 px lógicos) e altura de painel
 function Find-Panel($p, $base) {
-  [W]::Rects($p.Id) | Where-Object { $base -notcontains ($_ -join ',') -and ($_[2] - $_[0]) -ge 500 * $scale -and ($_[2] - $_[0]) -le 900 * $scale -and ($_[3] - $_[1]) -ge 150 * $scale } | Select-Object -First 1
+  [MenuWin]::Rects($p.Id) | Where-Object { $base -notcontains ($_ -join ',') -and ($_[2] - $_[0]) -ge 500 * $scale -and ($_[2] - $_[0]) -le 900 * $scale -and ($_[3] - $_[1]) -ge 150 * $scale } | Select-Object -First 1
 }
 function Wait-Panel($p, $base, $secs) {
   $end = (Get-Date).AddSeconds($secs)
@@ -63,7 +64,7 @@ function Wait-Panel($p, $base, $secs) {
 function Fail($msg) {
   Write-Host "FALHA: $msg"
   Shot 'falha-tela' 'jpg'
-  Write-Host "janelas do dock: $(([W]::Rects($d.Id) | ForEach-Object { $_ -join ',' }) -join ' | ')"
+  Write-Host "janelas do dock: $(([MenuWin]::Rects($d.Id) | ForEach-Object { $_ -join ',' }) -join ' | ')"
   Remove-Item "$env:OUT\*.png" -ErrorAction SilentlyContinue
   Stop-Dock
   exit 1
@@ -105,22 +106,27 @@ dock_start_recommended = true
 
 # --- dock e painel ----------------------------------------------------------------------------------------------------------------------
 $d = Dock; Wait-Up $d 20
-if (-not [W]::Rects($d.Id)) { Fail 'o dock não abriu janela nenhuma em 20 s' }
-$base = @([W]::Rects($d.Id) | ForEach-Object { $_ -join ',' })
+if (-not [MenuWin]::Rects($d.Id)) { Fail 'o dock não abriu janela nenhuma em 20 s' }
+$base = @([MenuWin]::Rects($d.Id) | ForEach-Object { $_ -join ',' })
 
-# clique no logo (ilha esquerda, rente ao canto de baixo); sem acerto, tenta outras posições perto e por fim o canto da tela
-$panel = $null
+# a mensagem `start` no pipe abre o painel como o logo; sem resposta, cai para o clique no logo (ilha esquerda, rente ao canto de baixo)
+"start no pipe: $(& $say start)"
+$panel = Wait-Panel $d $base 8
+if ($panel) { "painel aberto pelo pipe: $($panel -join ',')" }
 $tries = @()
 foreach ($y in 28, 36) { foreach ($x in 48, 36, 62) { $tries += , @([int]($x * $scale), [int]($b.Height - $y * $scale)) } }
 $tries += , @(1, [int]($b.Height - 1))
 foreach ($t in $tries) {
+  if ($panel) { break }
   "clique em $($t -join ',')"
-  [W]::Click($t[0], $t[1])
+  [MenuWin]::Click($t[0], $t[1])
   $panel = Wait-Panel $d $base 3
   if ($panel) { "painel aberto com o clique em $($t -join ',') : $($panel -join ',')"; break }
 }
 if (-not $panel) { Fail 'o painel Iniciar não apareceu com nenhum clique no logo' }
-[W]::SetCursorPos([int](($panel[0] + $panel[2]) / 2), [int]($panel[1] + 6)) | Out-Null
+# um clique na busca (topo do painel) garante o foco do teclado também quando o painel veio pelo pipe, sem clique de quem usa
+[MenuWin]::Click([int](($panel[0] + $panel[2]) / 2), [int]($panel[1] + 46 * $scale))
+[MenuWin]::SetCursorPos([int](($panel[0] + $panel[2]) / 2), [int]($panel[1] + 6)) | Out-Null
 Start-Sleep 3
 Shot '01-home'
 
