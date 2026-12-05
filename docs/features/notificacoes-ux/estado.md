@@ -1,8 +1,8 @@
 # UX das notificações (todos os casos e ações)
 
 - Nível: 2 (pedido amplo, várias superfícies: pop-up, sino, leitor; não cabe numa sessão)
-- Etapa: 1 de 7 Alinhar
-- Próximo passo: respostas do card de alinhamento · com você
+- Etapa: 2 de 7 Protótipo
+- Próximo passo: referências visuais e 2–3 variações do cartão · sozinho, depois escolha com você
 - Branch e PR: `t3/ux-notificacoes-casos-acoes` · sem PR
 - Protótipo: pendente
 - Go:
@@ -30,8 +30,20 @@ Conteúdo: texto simples; conversa em sequência (mesmo remetente); imagem; bot�
 Contexto: tela cheia/jogo/apresentação; compartilhando tela; Não Perturbe; ausente; tela bloqueada; vários monitores; dock oculto; painel do sino aberto; sem acesso; abertura do dock.
 Ações: abrir (app ou conversa); dispensar; remover; expandir; botões do app; responder; copiar; adiar; silenciar app por um tempo; regra do app; dispensar todas; atalho de teclado.
 
+## Teste do banco (runner Windows, 05/12/2026, run 47563472664)
+Fato verificado: `wpndatabase.db` abre no lugar em modo somente leitura (SQLite, `mode=ro`) com o serviço rodando. A tabela `Notification` traz por linha:
+- `Payload` = XML inteiro do toast: `launch` (argumento de abertura), `activationType`, `scenario`, textos (inclusive `placement="attribution"`), `<image>` (logo, hero, inline, com `src`), `<progress>`, `<input>` e `<action>` (rótulo, `arguments`, `activationType`, `hint-inputId`).
+- `Tag`, `Group`, `HandlerId` (→ `NotificationHandler.PrimaryId` = AUMID), `ArrivalTime` em ticks de 100 ns (sem o truncamento de 1 s do listener), `ExpiryTime`.
+- Mesma tag/grupo: a linha é trocada por uma de `Id` novo (2 → 3), `Order` igual: dá para tratar como atualização do mesmo cartão.
+- Retirada pelo app (`History.Remove`): a linha some em até 3 s.
+
+Não verificado:
+- Se o `Id` do banco é o mesmo `id` do `UserNotificationListener` (necessário para casar as duas leituras ou trocar uma pela outra).
+- Acionar a abertura com o argumento e os botões de outro app. Protocolo (`activationType="protocol"`) é só abrir a URI. `foreground`/`background` dependem do app: desktop com `ToastActivatorCLSID` (COM `INotificationActivationCallback`) ou pacote; só dá para provar com apps reais no notebook. O desenho precisa da queda segura: se não der, abre o app como hoje e esconde os botões que não funcionam.
+- Imagens de apps empacotados (`ms-appx:`/`ms-appdata:`) e remotas (`http`): caminho a resolver por app.
+
 ## Riscos conhecidos
-- Inferência, não verificado: o conteúdo completo (XML com imagem, botões, argumento de abertura) está no `wpndatabase.db`; acionar botões de outro app depende do tipo de ativação (protocolo é simples; COM/pacote pode não ser possível).
+- Formato do banco não é documentado pela Microsoft: pode mudar numa versão do Windows. Manter o listener como caminho de volta (texto simples).
 - Prova só em Windows (runner `ui-proof` e notebook `Betinhos-Renan`).
 
 ## Tarefas e provas
