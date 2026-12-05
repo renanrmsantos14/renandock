@@ -1,0 +1,70 @@
+name: Diag (banco de notificações)
+
+# Teste da feature docs/features/notificacoes-ux: o que o banco de notificações do Windows (wpndatabase.db) guarda de uma notificação
+# rica (imagem, botões, resposta rápida, argumento de abertura, tag/grupo, progresso, cenário), e o que muda quando o app troca a
+# mesma notificação ou a retira. Só leitura do banco; sem build. Só por botão, ou quando este arquivo ou o script mudam. Saída no log.
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/diag-notif-banco.yml', 'tools/diag/wpn_dump.py']
+
+jobs:
+  diag:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Medir
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $ps = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+          [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+          [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null
+          Add-Type -AssemblyName System.Drawing
+          $img = "$env:RUNNER_TEMP\foto.png"
+          $bmp = New-Object System.Drawing.Bitmap 96, 96
+          $g = [System.Drawing.Graphics]::FromImage($bmp); $g.Clear([System.Drawing.Color]::OrangeRed); $g.Dispose()
+          $bmp.Save($img, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+          $uri = 'file:///' + ($img -replace '\\', '/')
+
+          function Show($xml, $tag, $group) {
+            $x = New-Object Windows.Data.Xml.Dom.XmlDocument
+            $x.LoadXml($xml)
+            $t = [Windows.UI.Notifications.ToastNotification]::new($x)
+            if ($tag) { $t.Tag = $tag; $t.Group = $group }
+            [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($ps).Show($t)
+            Start-Sleep 3
+          }
+          function Dump($label) { python tools\diag\wpn_dump.py $label }
+
+          Dump 'esquema'
+
+          Show @"
+          <toast launch="conversa=42&amp;mensagem=7" activationType="foreground">
+            <visual><binding template="ToastGeneric">
+              <text>Ana Souza</text><text>Segue a foto do carro</text><text placement="attribution">via Teste</text>
+              <image placement="appLogoOverride" hint-crop="circle" src="$uri"/>
+              <image placement="hero" src="$uri"/>
+              <image src="$uri"/>
+            </binding></visual>
+            <actions>
+              <input id="resposta" type="text" placeHolderContent="Responder"/>
+              <action content="Enviar" arguments="acao=responder" activationType="background" hint-inputId="resposta"/>
+              <action content="Abrir site" arguments="https://example.com/x" activationType="protocol"/>
+              <action content="Arquivar" arguments="acao=arquivar" activationType="background"/>
+            </actions>
+          </toast>
+          "@ 'c1' 'g1'
+          Dump 'rico'
+
+          Show '<toast launch="conversa=42&amp;mensagem=8"><visual><binding template="ToastGeneric"><text>Ana Souza</text><text>Mesma tag, texto novo</text></binding></visual></toast>' 'c1' 'g1'
+          Dump 'mesma-tag'
+
+          Show '<toast><visual><binding template="ToastGeneric"><text>Baixando</text><progress title="arquivo.zip" value="0.4" valueStringOverride="40%" status="Baixando..."/></binding></visual></toast>' 'p1' 'g2'
+          Show '<toast scenario="reminder"><visual><binding template="ToastGeneric"><text>Reuniao</text><text>Em 5 minutos</text></binding></visual><actions><action activationType="system" arguments="snooze" content=""/><action activationType="system" arguments="dismiss" content=""/></actions></toast>' 'r1' 'g3'
+          Dump 'progresso-e-lembrete'
+
+          [Windows.UI.Notifications.ToastNotificationManager]::History.Remove('c1', 'g1', $ps)
+          Start-Sleep 3
+          Dump 'retirada-c1'
