@@ -32,6 +32,7 @@
 pub mod banners;
 pub mod hint;
 pub mod listener;
+pub mod store;
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -47,7 +48,7 @@ pub const MAX_TITLE: usize = 160;
 pub const MAX_BODY: usize = 600;
 
 /// One notification as the panel draws it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Toast {
     /// Windows' number of this notification (stable while it is in the list): what is removed by, and what the panel tells two
     /// polls' items apart by.
@@ -60,6 +61,9 @@ pub struct Toast {
     pub body: String,
     /// When it arrived: seconds since 1970-01-01, UTC. 0 when Windows did not say (the panel then shows no age: see [`age_of`]).
     pub created: i64,
+    /// What Windows' notification database adds (opening argument, pictures, progress, buttons, tag and group, the time to the
+    /// 100 ns): see [`store`]. `None` when the database could not be read or has no row for this notification.
+    pub rich: Option<Box<store::Rich>>,
 }
 
 impl fmt::Debug for Toast {
@@ -163,7 +167,7 @@ pub fn removal_enabled(fake: Option<Fake>, env: Option<&str>) -> bool {
 /// The invented list: three programs without an AppUserModelID (so a click starts nothing), a long title, a body of five lines, and
 /// ages of seconds, minutes, hours, a day and several days.
 pub fn fake_toasts(now: i64) -> Vec<Toast> {
-    let t = |id: u32, app: &str, title: &str, body: &str, age: i64| Toast { id, app_id: String::new(), app: app.into(), title: title.into(), body: body.into(), created: now - age };
+    let t = |id: u32, app: &str, title: &str, body: &str, age: i64| Toast { id, app_id: String::new(), app: app.into(), title: title.into(), body: body.into(), created: now - age, rich: None };
     vec![
         t(1001, "Deneme Posta", "Yeni ileti", "Toplantı yarın saat ikide.\nGündem ekte.", 20),
         t(1002, "Deneme Posta", "Başka bir ileti", "", 5 * 60 + 10),
@@ -659,7 +663,7 @@ mod tests {
     use super::*;
 
     fn toast(id: u32, app_id: &str, app: &str, created: i64) -> Toast {
-        Toast { id, app_id: app_id.into(), app: app.into(), title: format!("t{id}"), body: String::new(), created }
+        Toast { id, app_id: app_id.into(), app: app.into(), title: format!("t{id}"), body: String::new(), created, rich: None }
     }
 
     #[test]
@@ -681,7 +685,7 @@ mod tests {
     /// why the check looks at the call with its opening bracket).
     #[test]
     fn the_call_that_asks_for_consent_is_never_made() {
-        for (name, src) in [("mod.rs", include_str!("mod.rs")), ("listener.rs", include_str!("listener.rs")), ("hint.rs", include_str!("hint.rs"))] {
+        for (name, src) in [("mod.rs", include_str!("mod.rs")), ("listener.rs", include_str!("listener.rs")), ("hint.rs", include_str!("hint.rs")), ("store.rs", include_str!("store.rs"))] {
             let code: String = src.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
             // (built from two halves so that this test does not contain the name itself)
             let ask = ["Request", "AccessAsync("].concat();
@@ -718,7 +722,7 @@ mod tests {
 
     #[test]
     fn a_toast_never_shows_its_text_in_debug_output() {
-        let t = Toast { id: 7, app_id: "a".into(), app: "App".into(), title: "SECRET-TITLE".into(), body: "SECRET-BODY".into(), created: 0 };
+        let t = Toast { id: 7, app_id: "a".into(), app: "App".into(), title: "SECRET-TITLE".into(), body: "SECRET-BODY".into(), created: 0, rich: None };
         let shown = format!("{t:?} {:?}", Snapshot { access: Access::Granted, toasts: vec![t.clone()], remove_refused: false });
         assert!(!shown.contains("SECRET"), "{shown}");
         assert!(shown.contains("#7"));

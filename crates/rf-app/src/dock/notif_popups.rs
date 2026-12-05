@@ -151,7 +151,7 @@ mod tests {
     use std::prelude::v1::test;
 
     fn toast(id: u32, app_id: &str) -> Toast {
-        Toast { id, app_id: app_id.into(), app: "App".into(), title: String::new(), body: String::new(), created: 0 }
+        Toast { id, app_id: app_id.into(), app: "App".into(), title: String::new(), body: String::new(), created: 0, rich: None }
     }
 
     #[test]
