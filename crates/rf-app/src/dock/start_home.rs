@@ -268,6 +268,18 @@ impl StartView {
         }
     }
 
+    /// "Mais ›": the folder of Windows' recent items (`startrecent::recent_dir`) in renandock, and the panel closes. Nothing when the
+    /// folder is not known (no `%APPDATA%`).
+    fn open_recent_folder(&mut self, cx: &mut Context<Self>) {
+        if !self.live() {
+            return;
+        }
+        let Some(dir) = startrecent::recent_dir() else { return };
+        Self::let_it_come_forward();
+        crate::dock::actions::run_renandock(vec![dir.to_string_lossy().into_owned()]);
+        self.finish(cx);
+    }
+
     // ------------------------------------------------------------------ the search field
 
     /// The search field at the top of the panel: a pill, 44 px high, with the keyboard in it. (While the island's glass has grown into
@@ -379,7 +391,7 @@ impl StartView {
         Some(v_flex().w_full().flex_shrink_0().child(div().h(px(page::HEAD_H)).flex().items_center().child(heading(t!("Klasörler"), text))).child(row).into_any_element())
     }
 
-    /// "Önerilenler": the documents opened most recently, two to a row (task 4 slims this down).
+    /// "Recentes": the documents opened most recently, two to a row (6 at most), with "Mais ›" at the heading's right.
     fn render_recents(&mut self, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let shown_n = self.rec_shown();
         if shown_n == 0 {
@@ -419,7 +431,7 @@ impl StartView {
                                 .flex_1()
                                 .min_w_0()
                                 .child(div().text_size(px(13.)).truncate().child(entry.pick.name.clone()))
-                                .child(div().text_size(px(12.)).text_color(secondary).truncate().child(entry.line.clone())),
+                                .child(div().text_size(px(11.)).text_color(secondary).truncate().child(entry.line.clone())),
                         )
                         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                             if this.click_allowed() {
@@ -442,7 +454,27 @@ impl StartView {
             }
             col = col.child(line);
         }
-        Some(v_flex().w_full().flex_shrink_0().child(div().h(px(page::HEAD_H)).flex().items_center().child(heading(t!("Önerilenler"), text))).child(col).into_any_element())
+        // "Mais ›" at the heading's right: the folder where Windows keeps the recent shortcuts, shown in renandock
+        let more = h_flex()
+            .id("rec-more")
+            .h(px(22.))
+            .px(px(6.))
+            .gap(px(2.))
+            .items_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .text_color(secondary)
+            .hover(move |s| s.bg(hover))
+            .child(t!("Daha fazla"))
+            .child(Icon::new(L::ChevronRight).size(px(12.)).text_color(secondary))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                if this.click_allowed() {
+                    this.open_recent_folder(cx)
+                }
+            }));
+        let head = h_flex().h(px(page::HEAD_H)).items_center().justify_between().child(heading(t!("Son açılanlar"), text)).child(more);
+        Some(v_flex().w_full().flex_shrink_0().child(head).child(col).into_any_element())
     }
 
     /// The home: the sections stacked under the search field, in the order of the screen (`page::order`), each with `SECTION_GAP` above it.
@@ -510,7 +542,7 @@ mod tests {
 
     #[test]
     fn the_panels_words_have_english_pairs() {
-        for key in ["Önerilenler", "Kilitle", "Uyku", "Yeniden başlat", "Bilgisayarı kapat", "Ayarlar", "Emin misiniz?", "Son eklenen", "Az önce", "önce", "dk", "sa", "dün", "Başlat'ta önerilenler", "En çok kullanılanlar", "kendiliğinden öğrenir", "En çok kullandığınız uygulamalar burada görünür."] {
+        for key in ["Son açılanlar", "Daha fazla", "Enter kopyalar", "Kilitle", "Uyku", "Yeniden başlat", "Bilgisayarı kapat", "Ayarlar", "Emin misiniz?", "Son eklenen", "Az önce", "önce", "dk", "sa", "dün", "Başlat'ta önerilenler", "En çok kullanılanlar", "kendiliğinden öğrenir", "En çok kullandığınız uygulamalar burada görünür."] {
             assert!(crate::i18n_en::EN.iter().any(|(k, _)| *k == key), "no English pair for {key:?}");
         }
     }

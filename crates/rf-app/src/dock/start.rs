@@ -71,6 +71,8 @@ const OUTCOME_WAIT: Duration = Duration::from_millis(300);
 /// How long clicks and Enter are ignored after a click removed a menu or answered the question.
 const QUIET: Duration = Duration::from_millis(350);
 const RESULT_H: f32 = 46.0;
+/// The row of a calculation's answer: the result in 26 px type with a small line under it.
+const CALC_H: f32 = 68.0;
 const MENU_W: f32 = 236.0;
 const MENU_ROW: f32 = 34.0;
 const PANEL_W: f32 = super::panel::START_SIZE.0;
@@ -750,7 +752,14 @@ impl StartView {
         let query = self.query.clone();
         let s = cx.global::<Settings>();
         let (engine, bookmarks) = (s.web_search, s.quick_search_bookmarks);
-        let work = cx.background_spawn(async move { quick_search::search_local(&query, engine, bookmarks) });
+        let work = cx.background_spawn(async move {
+            let mut items = quick_search::search_local(&query, engine, bookmarks);
+            // a typed calculation's answer is the first row (the same row the quick search has)
+            if let Some(answer) = quick_search::calc_item(&query) {
+                items.insert(0, answer);
+            }
+            items
+        });
         self._search = Some(cx.spawn(async move |this, cx| {
             let local = work.await;
             let _ = this.update(cx, |me, cx| {
@@ -1170,7 +1179,7 @@ impl StartView {
                         });
                         self.finish(cx);
                     }
-                    // (the quick search's alone: the Start panel's results have no calculations)
+                    // (the answer of a typed calculation: Enter copies it)
                     (Target::Calc { result }, _) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(result.clone()));
                         self.finish(cx);
@@ -1690,7 +1699,10 @@ impl StartView {
                 Entry::Item(i) => i.section,
                 Entry::StartMain => Section::Files,
             };
-            if last != Some(section) {
+            // (the answer of a calculation has no header: it stands on top, big)
+            if last != Some(section) && section == Section::Calc {
+                last = Some(section);
+            } else if last != Some(section) {
                 last = Some(section);
                 list = list.child(div().px(px(10.)).pt(px(10.)).pb(px(4.)).text_xs().text_color(tertiary).child(quick_search::section_title(section)));
                 child += 1;
@@ -1726,11 +1738,26 @@ impl StartView {
                 Entry::Item(Item { target: Target::App { id, name }, .. }) => Some(AppEntry { id: id.clone(), name: name.clone() }),
                 _ => None,
             };
+            let is_calc = matches!(entry, Entry::Item(Item { target: Target::Calc { .. }, .. }));
+            // (a calculation's answer: the result in big type, the expression and "Enter copies" small under it)
+            let (title_el, detail_el) = if is_calc {
+                let hint = format!("{} \u{b7} {}", self.query.trim(), t!("Enter kopyalar"));
+                (
+                    div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).truncate().child(title).into_any_element(),
+                    div().text_size(px(11.)).text_color(tertiary).truncate().child(hint).into_any_element(),
+                )
+            } else {
+                (
+                    div().text_sm().truncate().child(title).into_any_element(),
+                    div().text_xs().text_color(tertiary).truncate().child(detail.clone()).into_any_element(),
+                )
+            };
+            let show_detail = is_calc || !detail.is_empty();
             let mut row = h_flex()
                 .id(("start-result", ix))
                 .group("start-result")
                 .relative()
-                .h(px(RESULT_H))
+                .h(px(if is_calc { CALC_H } else { RESULT_H }))
                 .px(px(10.))
                 .gap_3()
                 .items_center()
@@ -1743,8 +1770,8 @@ impl StartView {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_sm().truncate().child(title))
-                        .when(!detail.is_empty(), |d| d.child(div().text_xs().text_color(tertiary).truncate().child(detail))),
+                        .child(title_el)
+                        .when(show_detail, |d| d.child(detail_el)),
                 )
                 // The small arrow at the row's end: this row's details beside the list, without opening it (a click on the row itself
                 // opens it). It shows on the row under the pointer and stays on the selected one, pointing at the pane.

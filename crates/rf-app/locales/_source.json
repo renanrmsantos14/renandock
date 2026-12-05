@@ -15483,5 +15483,23 @@
   "key": "En çok kullandığınız uygulamalar burada görünür.",
   "tr": "En çok kullandığınız uygulamalar burada görünür.",
   "en": "The apps you use most appear here."
+ },
+ {
+  "id": "1e67469b",
+  "key": "Son açılanlar",
+  "tr": "Son açılanlar",
+  "en": "Recent"
+ },
+ {
+  "id": "9f5921ef",
+  "key": "Daha fazla",
+  "tr": "Daha fazla",
+  "en": "More"
+ },
+ {
+  "id": "d869e95c",
+  "key": "Enter kopyalar",
+  "tr": "Enter kopyalar",
+  "en": "Enter copies"
  }
 ]

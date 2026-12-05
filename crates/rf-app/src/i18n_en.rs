@@ -2557,4 +2557,7 @@ pub const EN: &[(&str, &str)] = &[
     ("En çok kullanılanlar", "Most used"),
     ("kendiliğinden öğrenir", "learns on its own"),
     ("En çok kullandığınız uygulamalar burada görünür.", "The apps you use most appear here."),
+    ("Son açılanlar", "Recent"),
+    ("Daha fazla", "More"),
+    ("Enter kopyalar", "Enter copies"),
 ];
