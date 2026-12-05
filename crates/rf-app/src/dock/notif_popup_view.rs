@@ -6,9 +6,12 @@
 //! and sitting just above it, or in a corner (`Settings::dock_popup_place`). At most [`MAX_SHOWN`], the newest nearest the dock (on
 //! top in the top corner). Each card shows the app's picture (a letter box until it arrives), the title with "now" and a round x, the
 //! app's name, the body (two lines at most) and a thin line with the time that is left of [`LIFETIME`]. A card goes by itself when its time is up; the pointer on any card pauses the time of ALL cards
-//! ([`remaining`]) and shows, on the card under it, a small "more" button next to the x. The two rule buttons ("Bell only", "Ignore
-//! app") show only after that button was pressed, in place of the body, and go again when the pointer leaves the card
-//! ([`menu_after`]): shown on hover alone, they lay right where a click to open the app lands, and were pressed by mistake.
+//! ([`remaining`]) and shows, in the top right corner of the card under it, small buttons: copy, "more" and the x (a room for a fourth,
+//! between copy and "more", is kept; the title row stops [`CORNER_W`] short of the edge so the buttons never move the text). Without
+//! the pointer the corner is empty. The "more" menu ("Mute <app> for 1 h", "Bell only for this app", "Ignore this app", "Dismiss
+//! all") opens only when that button was pressed, below the card's own text (the card's window is taller by [`MENU_H`] while it is
+//! open), and goes again when the pointer leaves the card ([`menu_after`]): shown on hover alone, the entries lay right where a click
+//! to open the app lands, and were pressed by mistake.
 //!
 //! A CONVERSATION IS ONE CARD (`notif_popups::Card`): the newest notification, a `+N` pill with how many came before and, only then, an
 //! arrow in the title row. The arrow opens the earlier ones ([`MAX_EARLIER`] at most, the oldest on top, the newest of them just above
@@ -19,9 +22,13 @@
 //! WHAT THE USER CHOSE (Settings → Notifications, [`PopupLook`]): how long a card stays (or until it is closed), how many show at
 //! once, the cards' size and their colours (the glass, or a solid light or dark card).
 //!
-//! WHAT A CLICK DOES: the card starts the app by its AUMID (as the bell's panel does) and leaves; the x only leaves; "Bell only" and
-//! "Ignore app" save the program's rule in `notif_rules` (`settings::update`, which writes `settings.toml`) and drop every card of
-//! that program. A card that leaves is still in the bell (the pop-up never removes the notification from Windows' list).
+//! WHAT A CLICK DOES: the card starts the app by its AUMID (as the bell's panel does) and leaves; the x only leaves (it hides the whole
+//! card, a conversation included); copy puts the code of the newest notification (or its text, see [`text_to_copy`]) on the clipboard,
+//! shows a check for [`COPIED_FOR`] and leaves the card as it is; "Bell only" and "Ignore" save the program's rule in `notif_rules`
+//! (`settings::update`, which writes `settings.toml`) and drop every card of that program; "Mute for 1 h" saves the silence in
+//! `notif_muted_until` (a layer over the rule, see `settings::is_muted`) and drops them too; "Dismiss all" empties the queue. A card
+//! that leaves is still in the bell (the pop-up never removes the notification from Windows' list). Nothing of a notification's text is
+//! logged or saved: the clipboard is the only place the copied text goes.
 //!
 //! THE WINDOWS: one per card, made when a card needs one ([`popup_win::open_hidden`]) and kept hidden while free; each is exactly as
 //! big as its card (a transparent window bigger than its card would take the clicks of what is under it), shown and moved with
@@ -90,6 +97,17 @@ const APP_ICON: f32 = 34.0;
 pub const MAX_EARLIER: usize = 5;
 /// The height one earlier notification adds to an open card: a 16 px line and the 1 px gap of the text column.
 const ROW_H: f32 = 17.0;
+/// The corner's buttons: how many have a place (copy, a fourth one to come, "more", the x), how wide each is and the gap, logical px.
+/// The title row keeps this much free at its right ([`CORNER_W`]) whether the buttons show or not, so they never move the text.
+const CORNER_SLOTS: f32 = 4.0;
+const CORNER_BTN: f32 = 18.0;
+const CORNER_GAP: f32 = 4.0;
+const CORNER_W: f32 = CORNER_SLOTS * CORNER_BTN + (CORNER_SLOTS - 1.0) * CORNER_GAP;
+/// What the "more" menu adds to the card's window height: four entries of 24 px, the separator (1 px and 3 px each side), the menu's
+/// 4 px inner margin and the 8 px under it.
+const MENU_H: f32 = 4.0 * 24.0 + 7.0 + 8.0 + 8.0 + 1.0;
+/// How long the copy button shows its check.
+const COPIED_FOR: Duration = Duration::from_millis(1000);
 const TICK: Duration = Duration::from_millis(16);
 /// How often a card's glass is looked at (the engine's state, the brightness behind it).
 const GLASS_TICK: Duration = Duration::from_millis(100);
@@ -236,6 +254,26 @@ pub fn earlier_line(t: &Toast, card_title: &str) -> String {
         return if body.is_empty() { t.title.clone() } else { body.to_string() };
     }
     if body.is_empty() { t.title.clone() } else { format!("{}: {}", t.title, body) }
+}
+
+/// The height the open "more" menu adds to a card's window, logical px.
+pub fn menu_height(look: &PopupLook) -> f32 {
+    MENU_H * look.k
+}
+
+/// The only run of 4 to 8 digits of `text` (a run is the digits between two characters that are not digits, so a longer number
+/// has none), or `None` when there is none or there are two.
+fn single_code(text: &str) -> Option<&str> {
+    let mut codes = text.split(|c: char| !c.is_ascii_digit()).filter(|run| (4..=8).contains(&run.len()));
+    let code = codes.next()?;
+    codes.next().is_none().then_some(code)
+}
+
+/// What the copy button puts on the clipboard: the code when the text has exactly one (a code to type in: 4 to 8 digits not part of a
+/// bigger number), else the whole text. The text is the body, or the title when there is no body.
+pub fn text_to_copy(title: &str, body: &str) -> String {
+    let text = if body.trim().is_empty() { title.trim() } else { body.trim() };
+    single_code(text).unwrap_or(text).to_string()
 }
 
 /// The distance of a corner pop-up from the screen's edges, logical px.
@@ -452,7 +490,7 @@ fn place(cx: &mut App) {
     let look = PopupLook::of(cx);
     let heights: Vec<f32> = {
         let c = cards.read(cx);
-        c.slots.iter().map(|s| card_height(&look, c.rows_of(s))).collect()
+        c.slots.iter().map(|s| c.height_of(s, &look)).collect()
     };
     let size = window_size(&heights, &look);
     let at = cx.try_global::<Settings>().map(|s| PopupPlace::from_setting(s.dock_popup_place)).unwrap_or_default();
@@ -522,18 +560,34 @@ fn place(cx: &mut App) {
     });
 }
 
+/// Every card of a program leaves the screen (its notifications stay in the bell).
+fn dismiss_app(aumid: &str, cx: &mut App) {
+    if cx.has_global::<PopupQueue>() {
+        let ids = ids_of_app(cx.global::<PopupQueue>().items(), aumid);
+        for id in ids {
+            notif_popups::dismiss(id, cx);
+        }
+    }
+}
+
 /// A rule was chosen on a card: saved with the other settings, and every card of that program goes.
 fn choose_rule(aumid: String, rule: NotifRule, cx: &mut App) {
     if !aumid.is_empty() && cx.has_global::<Settings>() {
         let key = aumid.clone();
         settings::update(cx, move |s| with_rule(&mut s.notif_rules, &key, rule));
     }
-    if cx.has_global::<PopupQueue>() {
-        let ids = ids_of_app(cx.global::<PopupQueue>().items(), &aumid);
-        for id in ids {
-            notif_popups::dismiss(id, cx);
-        }
+    dismiss_app(&aumid, cx);
+}
+
+/// "Mute for 1 h" was chosen on a card: the program's silence (its AUMID and the time it ends, nothing else) is saved with the other
+/// settings, and every card of that program goes.
+fn choose_mute(aumid: String, cx: &mut App) {
+    if !aumid.is_empty() && cx.has_global::<Settings>() {
+        let key = aumid.clone();
+        let until = settings::now_unix() + settings::MUTE_SECS;
+        settings::update(cx, move |s| settings::with_mute(&mut s.notif_muted_until, &key, until));
     }
+    dismiss_app(&aumid, cx);
 }
 
 // ---------------------------------------------------------------- the cards' state
@@ -582,6 +636,8 @@ pub struct Cards {
     hover: Option<u32>,
     /// The card whose "more" menu is open: its rule buttons take the place of the body. It closes when the pointer leaves that card.
     menu: Option<u32>,
+    /// The card whose copy button was just pressed, and when (its icon is a check for [`COPIED_FOR`]).
+    copied: Option<(u32, Instant)>,
     /// The cards that show their earlier notifications (they do not go by the clock).
     expanded: Vec<u32>,
     icons: IconCache,
@@ -590,12 +646,17 @@ pub struct Cards {
 
 impl Cards {
     fn new() -> Self {
-        Cards { slots: Vec::new(), rects: Vec::new(), place: PopupPlace::default(), paused: false, hover: None, menu: None, expanded: Vec::new(), icons: IconCache::default(), ticker: None }
+        Cards { slots: Vec::new(), rects: Vec::new(), place: PopupPlace::default(), paused: false, hover: None, menu: None, copied: None, expanded: Vec::new(), icons: IconCache::default(), ticker: None }
     }
 
     /// Whether a card shows its earlier notifications (it holds more than one and was opened).
     fn is_open(&self, s: &Slot) -> bool {
         s.card.earlier() > 0 && self.expanded.contains(&s.card.id)
+    }
+
+    /// A card's window height now, logical px: its rows, and the room of the "more" menu while that is open.
+    fn height_of(&self, s: &Slot, look: &PopupLook) -> f32 {
+        card_height(look, self.rows_of(s)) + if self.menu == Some(s.card.id) && s.leaving.is_none() { menu_height(look) } else { 0.0 }
     }
 
     /// How many earlier notifications a card's window has room for now.
@@ -658,6 +719,7 @@ impl Cards {
         let (hover, inside) = pointer_on(&self.rects, geo::cursor(), self.hover);
         let moved = hover != self.hover || inside != self.paused;
         self.hover = hover;
+        let menu_was = self.menu;
         self.menu = menu_after(self.menu, hover);
         self.set_paused(inside, now);
         let life = PopupLook::of(cx).life();
@@ -671,6 +733,7 @@ impl Cards {
             self.ticker = None;
             self.hover = None;
             self.menu = None;
+            self.copied = None;
             self.paused = false;
             self.expanded.clear();
         }
@@ -687,8 +750,9 @@ impl Cards {
                 }
             });
         }
-        if changed {
-            // (a card has gone: its window is hidden and the others close up, or all go when none is left)
+        if changed || self.menu != menu_was {
+            // (a card has gone: its window is hidden and the others close up, or all go when none is left; a menu that closed gives
+            // its room back)
             cx.defer(place);
         }
         !empty
@@ -722,6 +786,42 @@ impl Cards {
     fn toggle_menu(&mut self, id: u32, cx: &mut Context<Self>) {
         self.menu = if self.menu == Some(id) { None } else { Some(id) };
         cx.notify();
+        // (the window is taller by the menu while it is open: the stack is laid out again)
+        cx.defer(place);
+    }
+
+    /// The copy button of a card: the code of its newest notification, or its text, goes on the clipboard and the button shows a check
+    /// for a moment. The card stays (and the click is not the card's, which would open the app).
+    fn copy(&mut self, id: u32, cx: &mut Context<Self>) {
+        let Some(text) = self.toast_of(id).map(|t| text_to_copy(&t.title, &t.body)) else { return };
+        if text.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let at = Instant::now();
+        self.copied = Some((id, at));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            let _ = this.update(cx, |c, cx| {
+                if c.copied == Some((id, at)) {
+                    c.copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// "Mute for 1 h" of a card's menu.
+    fn mute(&mut self, id: u32, cx: &mut Context<Self>) {
+        let Some(aumid) = self.toast_of(id).map(|t| t.app_id.clone()) else { return };
+        cx.defer(move |cx| choose_mute(aumid, cx));
+    }
+
+    /// "Dismiss all" of a card's menu: every card leaves the screen and the queue is emptied (the notifications stay in the bell).
+    fn dismiss_all(&mut self, cx: &mut Context<Self>) {
+        cx.defer(notif_popups::clear);
     }
 
     /// The arrow of a card that holds more than one notification: shows or hides the earlier ones. Closing starts the card's time again.
@@ -948,40 +1048,18 @@ impl Render for CardView {
         let bar = Tint::new(accent & 0xFF_FFFF, 0.85).hsla();
         let words = Words::current();
         // (kept until closed, or open: no time line)
-        let fraction = look.lifetime.filter(|_| !open).map(|l| (left.as_secs_f32() / l.as_secs_f32()).clamp(0.0, 1.0));
+        let fraction = look.lifetime.filter(|_| !open && !menu).map(|l| (left.as_secs_f32() / l.as_secs_f32()).clamp(0.0, 1.0));
         let icon = APP_ICON * k;
         let picture = self.cards.update(cx, |c, cx| c.picture(&toast.app_id, &toast.app, placeholder, icon, scale, cx));
         let heading: SharedString = if toast.app.trim().is_empty() { super::notif_model::unknown_app(words).into() } else { toast.app.clone().into() };
+        let heading_line = heading.clone();
         let when: SharedString = (words.tr)("şimdi").into();
-        let cards = self.cards.clone();
-        // the rule buttons, behind the "more" button: shown only once its menu was opened on purpose
-        let buttons = |key: &'static str, rule: NotifRule, n: usize| {
-            let cards = cards.clone();
-            div()
-                .id(("np-rule", n))
-                .flex_1()
-                .h(z(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(z(8.))
-                .bg(button_fill)
-                .text_size(z(11.5))
-                .text_color(text)
-                .cursor_pointer()
-                .hover(move |s| s.bg(button_hot))
-                .child((words.tr)(key))
-                // the press is the button's: the card under it would take it as its own click and open the app
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    cards.update(cx, |c, cx| c.rule(id, rule, cx));
-                })
-        };
-        // a small round button of the title row (the x, the "more" menu)
-        let round = move |key: &'static str, icon: L, on: bool| {
+        let copied = self.cards.read(cx).copied.is_some_and(|(i, _)| i == id);
+        // a small round button of the corner (copy, "more", the x)
+        let round = move |key: &'static str, icon: L, on: bool, color: Hsla| {
             div()
                 .id(key)
-                .size(z(18.))
+                .size(z(CORNER_BTN))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -990,13 +1068,82 @@ impl Render for CardView {
                 .bg(if on { button_hot } else { button_fill })
                 .cursor_pointer()
                 .hover(move |s| s.bg(button_hot))
-                .child(Icon::new(icon).size(z(10.)).text_color(secondary))
+                .child(Icon::new(icon).size(z(10.)).text_color(color))
         };
-        let (menu_cards, expand_cards) = (self.cards.clone(), self.cards.clone());
+        let (menu_cards, expand_cards, copy_cards) = (self.cards.clone(), self.cards.clone(), self.cards.clone());
+        let (mute_cards, bell_cards, ignore_cards, all_cards) = (self.cards.clone(), self.cards.clone(), self.cards.clone(), self.cards.clone());
         let expand_tip = (words.tr)(if open { "Önceki bildirimleri gizle" } else { "Önceki bildirimleri göster" });
+        let copy_tip = (words.tr)(if copied { "Kopyalandı" } else { "Kopyala" });
+        let more_tip = (words.tr)("Diğer işlemler");
+        let x_tip = (words.tr)("Gizle");
         let pill = Tint::new(accent & 0xFF_FFFF, 0.22).hsla();
         let radius = rf_win::dock::layout::radius();
         let (hover_cards, open_cards) = (self.cards.clone(), self.cards.clone());
+        // the entries of the "more" menu: a 24 px row, whose press is its own (the card under it would take it as its click and open
+        // the app)
+        let entry = |n: usize| div().id(("np-menu", n)).w_full().h(z(24.)).px(z(8.)).flex().items_center().gap(z(4.)).rounded(z(6.)).text_size(z(12.)).text_color(text).cursor_pointer().hover(move |s| s.bg(button_hot));
+        // "Mute <app> for 1 h": the app's name is what is cut (with an ellipsis) when it is long, not the words around it
+        let mute_text = (words.tr)("{app} uygulamasını 1 saat sessize al");
+        let (mute_before, mute_after) = mute_text.split_once("{app}").unwrap_or((mute_text, ""));
+        let (mute_before, mute_after) = (mute_before.trim(), mute_after.trim());
+        let menu_panel = move || {
+            div().w_full().h(z(MENU_H)).flex_shrink_0().px(z(PAD)).pb(z(8.)).child(
+                div()
+                    .size_full()
+                    .p(z(4.))
+                    .rounded(z(10.))
+                    .bg(button_fill)
+                    .flex()
+                    .flex_col()
+                    .child(
+                        entry(0)
+                            .child(div().flex_shrink_0().whitespace_nowrap().child(mute_before.to_string()))
+                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(heading.clone()))
+                            .child(div().flex_shrink_0().whitespace_nowrap().child(mute_after.to_string()))
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                mute_cards.update(cx, |c, cx| c.mute(id, cx));
+                            }),
+                    )
+                    .child(entry(1).child(div().flex_1().min_w_0().truncate().child((words.tr)("Bu uygulama için yalnızca zil"))).on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        bell_cards.update(cx, |c, cx| c.rule(id, NotifRule::Bell, cx));
+                    }))
+                    .child(entry(2).child(div().flex_1().min_w_0().truncate().child((words.tr)("Bu uygulamayı yoksay"))).on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        ignore_cards.update(cx, |c, cx| c.rule(id, NotifRule::Ignore, cx));
+                    }))
+                    .child(div().w_full().h(px(1.)).my(z(3.)).bg(button_hot))
+                    .child(entry(3).child(div().flex_1().min_w_0().truncate().child((words.tr)("Tümünü kapat"))).on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        all_cards.update(cx, |c, cx| c.dismiss_all(cx));
+                    })),
+            )
+        };
+        // the corner: only under the pointer. Copy; a place for a fourth button (snooze) before "more"; "more" (not for a notification
+        // whose program Windows did not name: there is no rule to save for it); the x
+        let corner = div()
+            .absolute()
+            .top(z(12.))
+            .right(z(PAD))
+            .h(z(CORNER_BTN))
+            .flex()
+            .items_center()
+            .gap(z(CORNER_GAP))
+            .child(round("np-copy", if copied { L::Check } else { L::Copy }, copied, if copied { bar } else { secondary }).tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(copy_tip).build(w, cx)).on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                copy_cards.update(cx, |c, cx| c.copy(id, cx));
+            }))
+            .when(!toast.app_id.trim().is_empty(), |d| {
+                d.child(round("np-more", L::Ellipsis, menu, secondary).tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(more_tip).build(w, cx)).on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    menu_cards.update(cx, |c, cx| c.toggle_menu(id, cx));
+                }))
+            })
+            .child(round("np-x", L::X, false, secondary).tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(x_tip).build(w, cx)).on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                cx.stop_propagation();
+                notif_popups::dismiss(id, cx);
+            }));
         root.rounded(px(radius))
             .overflow_hidden()
             .when(fallback, |d| d.bg(pal.fallback_fill().hsla()))
@@ -1019,83 +1166,83 @@ impl Render for CardView {
                     // (rounded as the card: the clip of `overflow_hidden` is square, so a square highlight showed past the corners)
                     .rounded(px(radius))
                     .when(hot, |d| d.bg(card_hot))
-                    .px(z(PAD))
-                    .py(z(12.))
                     .flex()
-                    .gap(z(12.))
-                    .child(div().pt(z(2.)).child(picture))
+                    .flex_col()
                     .child(
+                        // the card's own part (the window is taller than it by the earlier rows an open card shows and by the menu)
                         div()
+                            .w_full()
                             .flex_1()
-                            .min_w_0()
+                            .min_h_0()
+                            .relative()
+                            .px(z(PAD))
+                            .py(z(12.))
                             .flex()
-                            .flex_col()
-                            .gap(z(1.))
+                            .gap(z(12.))
+                            .child(div().pt(z(2.)).child(picture))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .items_center()
-                                    .gap(z(6.))
-                                    .h(z(18.))
+                                    .flex_col()
+                                    .gap(z(1.))
                                     .child(
+                                        // (the right end is kept free for the corner's buttons, shown or not, so they never move the title)
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
                                             .flex()
                                             .items_center()
                                             .gap(z(6.))
-                                            .child(div().min_w_0().truncate().text_size(z(13.)).font_weight(FontWeight::SEMIBOLD).child(toast.title.clone()))
-                                            // how many came before this one
+                                            .h(z(18.))
+                                            .pr(z(CORNER_W))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(z(6.))
+                                                    .child(div().min_w_0().truncate().text_size(z(13.)).font_weight(FontWeight::SEMIBOLD).child(toast.title.clone()))
+                                                    // how many came before this one
+                                                    .when(earlier > 0, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .h(z(16.))
+                                                                .px(z(6.))
+                                                                .flex()
+                                                                .items_center()
+                                                                .rounded_full()
+                                                                .bg(pill)
+                                                                .text_size(z(10.5))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .child(format!("+{earlier}")),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(div().flex_shrink_0().text_size(z(11.)).text_color(secondary).child(when))
+                                            // the arrow of a conversation: opens and closes the earlier notifications (its own press, not the card's)
                                             .when(earlier > 0, |d| {
                                                 d.child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .h(z(16.))
-                                                        .px(z(6.))
-                                                        .flex()
-                                                        .items_center()
-                                                        .rounded_full()
-                                                        .bg(pill)
-                                                        .text_size(z(10.5))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .child(format!("+{earlier}")),
+                                                    round("np-expand", if open { L::ChevronUp } else { L::ChevronDown }, open, secondary)
+                                                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(expand_tip).build(w, cx))
+                                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                            cx.stop_propagation();
+                                                            expand_cards.update(cx, |c, cx| c.toggle_expand(id, cx));
+                                                        }),
                                                 )
                                             }),
                                     )
-                                    .child(div().flex_shrink_0().text_size(z(11.)).text_color(secondary).child(when))
-                                    // the arrow of a conversation: opens and closes the earlier notifications (its own press, not the card's)
-                                    .when(earlier > 0, |d| {
-                                        d.child(
-                                            round("np-expand", if open { L::ChevronUp } else { L::ChevronDown }, open)
-                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(expand_tip).build(w, cx))
-                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                    expand_cards.update(cx, |c, cx| c.toggle_expand(id, cx));
-                                                }),
-                                        )
-                                    })
-                                    // "more" only under the pointer: it opens the rule buttons, which are never shown without it
-                                    // (not for a notification whose program Windows did not name: there is no rule to save for it)
-                                    .when(hot && !toast.app_id.trim().is_empty(), |d| {
-                                        d.child(round("np-more", L::Ellipsis, menu).on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            menu_cards.update(cx, |c, cx| c.toggle_menu(id, cx));
-                                        }))
-                                    })
-                                    .child(round("np-x", L::X, false).on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        notif_popups::dismiss(id, cx);
-                                    })),
+                                    .child(div().h(z(15.)).truncate().text_size(z(11.)).text_color(secondary).child(heading_line))
+                                    // the earlier notifications of an open card, one line each (the rows are what the window grew by: `ROW_H`)
+                                    .children(earlier_lines.into_iter().map(|line| div().h(z(16.)).truncate().text_size(z(11.5)).text_color(secondary).child(line)))
+                                    // two lines of the body
+                                    .child(div().text_size(z(12.)).line_height(z(16.)).max_h(z(32.)).overflow_hidden().child(toast.body.clone())),
                             )
-                            .child(div().h(z(15.)).truncate().text_size(z(11.)).text_color(secondary).child(heading))
-                            // the earlier notifications of an open card, one line each (the rows are what the window grew by: `ROW_H`)
-                            .children(earlier_lines.into_iter().map(|line| div().h(z(16.)).truncate().text_size(z(11.5)).text_color(secondary).child(line)))
-                            // two lines of the body, or the rule buttons while the "more" menu is open
-                            .when(!menu, |d| d.child(div().text_size(z(12.)).line_height(z(16.)).max_h(z(32.)).overflow_hidden().child(toast.body.clone())))
-                            .when(menu, |d| {
-                                d.child(div().mt(z(4.)).flex().gap(z(6.)).child(buttons("Yalnızca zil", NotifRule::Bell, 0)).child(buttons("Uygulamayı yoksay", NotifRule::Ignore, 1)))
-                            }),
-                    ),
+                            .when(hot, |d| d.child(corner)),
+                    )
+                    // the "more" menu, below the card's own part
+                    .when(menu, |d| d.child(menu_panel())),
             )
             // the time that is left: a thin line inside the card's bottom edge
             .when_some(fraction, |d, fraction| {
@@ -1233,6 +1380,31 @@ mod tests {
         let items = vec![card(toast(1, "A!A")), card(toast(2, "B!B")), card(toast(3, "a!a"))];
         assert_eq!(ids_of_app(&items, "A!A"), [1, 3]);
         assert!(ids_of_app(&items, "C!C").is_empty());
+    }
+
+    #[test]
+    fn copy_gives_the_only_code_of_the_body_else_the_body_else_the_title() {
+        assert_eq!(text_to_copy("Outlook", "Seu código é 482913"), "482913");
+        assert_eq!(text_to_copy("Banco", "Código: 1234. Não compartilhe."), "1234", "a code of 4 digits, with punctuation around");
+        assert_eq!(text_to_copy("Banco", "Use 12345678 para entrar"), "12345678", "8 digits is the most");
+        assert_eq!(text_to_copy("Banco", "(482913)"), "482913");
+        assert_eq!(text_to_copy("Banco", "código-482913!"), "482913");
+        assert_eq!(text_to_copy("Banco", "Seu código é 482913 e o antigo era 123456"), "Seu código é 482913 e o antigo era 123456", "two codes: the whole body");
+        assert_eq!(text_to_copy("Banco", "Pedido 123456789 aprovado"), "Pedido 123456789 aprovado", "9 digits is a bigger number, not a code");
+        assert_eq!(text_to_copy("Banco", "Pedido 123456789, código 4829"), "4829", "a bigger number does not count as a second code");
+        assert_eq!(text_to_copy("Banco", "Chego em 10 min, 3 pessoas"), "Chego em 10 min, 3 pessoas", "short numbers are not codes");
+        assert_eq!(text_to_copy("Banco", "  Sem número  "), "Sem número", "trimmed");
+        assert_eq!(text_to_copy("Reunião às 14h", ""), "Reunião às 14h", "no body: the title");
+        assert_eq!(text_to_copy("Código 7788", "   "), "7788", "no body: the code of the title");
+        assert_eq!(text_to_copy("Código 7788", "Pauta"), "Pauta", "the body wins over the title");
+        assert_eq!(text_to_copy("", ""), "");
+    }
+
+    #[test]
+    fn the_corner_has_room_for_four_buttons_and_the_menu_grows_with_the_card_size() {
+        assert_eq!(CORNER_W, 4.0 * CORNER_BTN + 3.0 * CORNER_GAP);
+        assert_eq!(menu_height(&PopupLook::default()), MENU_H);
+        assert_eq!(menu_height(&PopupLook::from_values(5, 120, 0, 3)), MENU_H * 1.2);
     }
 
     #[test]

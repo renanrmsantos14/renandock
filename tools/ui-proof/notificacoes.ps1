@@ -59,6 +59,11 @@ function Toast($title, $body) {
 function Dock { Start-Process $exe -ArgumentList '--dock' -NoNewWindow -PassThru -RedirectStandardError "$env:OUT\dock-$((Get-Date).ToString('HHmmss')).log" }
 function Stop-Dock { & $say stop; Start-Sleep 4 }
 function Windows($p) { [W]::Rects($p.Id) | ForEach-Object { $_ -join ',' } }
+# o cartão (janela nova do dock) que está debaixo do mouse: o cartão cresce quando o menu abre, então o retângulo é lido de novo
+function Under-Mouse($p, $base) {
+  $m = [System.Windows.Forms.Cursor]::Position
+  [W]::Rects($p.Id) | Where-Object { $base -notcontains ($_ -join ',') -and $_[0] -le $m.X -and $m.X -le $_[2] -and $_[1] -le $m.Y -and $m.Y -le $_[3] } | Select-Object -First 1
+}
 # o push roda o essencial; o completo (posições, processo morto, registro de volta) fica para o botão com "completo"
 $full = $env:UI_PROOF_FULL -eq '1'
 # espera a 1ª janela visível do processo (o dock de pé) em vez de uma pausa fixa; mais 3 s para ele calar os banners
@@ -121,11 +126,14 @@ if ($r) {
   [W]::SetCursorPos([int](($r[0] + $r[2]) / 2), [int](($r[1] + $r[3]) / 2)) | Out-Null
   Start-Sleep 2
   Shot '05-mouse-em-cima-depois-de-8s'
-  # o "⋯" (à esquerda do x, na linha do título): só ele abre "Só sino" / "Ignorar app"; o mouse em cima sozinho não abre
-  $mx = $r[2] - 14 - 9 - 18 - 6; $my = $r[1] + 12 + 9
+  # os ícones do canto (só com o mouse em cima), da direita para a esquerda: margem 14, x 18, vão 4, "⋯" 18, vão 4, copiar 18 (entre
+  # copiar e "⋯" fica o lugar do futuro "Adiar"); a linha do título fica a 12 + 9 do topo. Só o "⋯" abre o menu; o mouse em cima
+  # sozinho não abre. O menu cresce a janela, então o retângulo do cartão é lido de novo (o mouse continua dentro dele).
+  $mx = $r[2] - 14 - 18 - 4 - 9; $my = $r[1] + 12 + 9
   [W]::Click($mx, $my); Start-Sleep 1
   Shot '05b-menu-aberto'
-  [W]::Click($mx, $my); Start-Sleep 1
+  $m = Under-Mouse $d $base
+  if ($m) { [W]::Click($m[2] - 14 - 18 - 4 - 9, $m[1] + 12 + 9); Start-Sleep 1 }
   Shot '05c-menu-fechado-de-novo'
   [W]::SetCursorPos(5, 5) | Out-Null
   if ($full) { Start-Sleep 8; Shot '06-mouse-fora-depois-de-8s' }
@@ -162,7 +170,9 @@ $env:LOCALAPPDATA = $real; Remove-Item Env:RF_TOASTS_PROBE_FULL
 
 # conversa agrupada: 4 notificações do mesmo app com o mesmo título viram um cartão com "+3" e a setinha ⌄; a setinha abre as anteriores
 # (a mais nova embaixo) e fecha de novo. Posições (px, escala 100% do runner) a partir do retângulo do cartão: linha do título a
-# 12 + 9 do topo; com o mouse em cima a linha tem, da direita para a esquerda, margem 14, x 18, vão 6, ⋯ 18, vão 6, setinha 18.
+# 12 + 9 do topo; a linha do título deixa livres à direita 84 px para os ícones do canto (4 lugares de 18 com vãos de 4): margem 14,
+# 84, e a setinha (18) logo antes deles, com o centro a 14 + 84 + 9 da borda direita do cartão.
+$arrow = 14 + 84 + 9
 Start-Sleep 7
 $base = Windows $d
 Toast 'Conversa agrupada' 'Mensagem 1 de 4'
@@ -175,13 +185,13 @@ $r = [W]::Rects($d.Id) | Where-Object { $base -notcontains ($_ -join ',') } | Se
 if ($r) {
   [W]::SetCursorPos([int](($r[0] + $r[2]) / 2), [int](($r[1] + $r[3]) / 2)) | Out-Null
   Start-Sleep 1
-  [W]::Click($r[2] - 14 - 18 - 6 - 18 - 6 - 9, $r[1] + 12 + 9); Start-Sleep 1
+  [W]::Click($r[2] - $arrow, $r[1] + 12 + 9); Start-Sleep 1
   Shot 'agrupado-expandido'
   # (a janela cresceu: a linha do título subiu junto com o topo dela)
   $r = [W]::Rects($d.Id) | Where-Object { $base -notcontains ($_ -join ',') } | Select-Object -First 1
   "agrupado expandido, janelas: $(Windows $d)"
   if ($r) {
-    [W]::Click($r[2] - 14 - 18 - 6 - 18 - 6 - 9, $r[1] + 12 + 9); Start-Sleep 1
+    [W]::Click($r[2] - $arrow, $r[1] + 12 + 9); Start-Sleep 1
     Shot 'agrupado-recolhido-de-novo'
   }
   [W]::SetCursorPos(5, 5) | Out-Null
@@ -204,6 +214,55 @@ Start-Sleep 4
 Shot 'retirada'
 "retirada, janelas: $(Windows $d)"
 [W]::SetCursorPos(5, 5) | Out-Null
+
+# cartão A: os ícones do canto só aparecem com o mouse em cima; copiar leva o código; o menu ⋯ silencia o app por 1 h (a regra do app
+# volta depois). Roda depois dos blocos do mesmo dock (o silenciamento é do PowerShell, que posta todos os testes) e termina com o dock
+# reiniciado em config limpa. O texto "Seu código é 482913" e o que o log mostra são dados de teste.
+Start-Sleep 7
+[W]::SetCursorPos(5, 5) | Out-Null
+$base = Windows $d
+Toast 'Verificação' 'Seu código é 482913'
+$c = Wait-Card $d $base 10
+Start-Sleep -Milliseconds 800
+$r = [W]::Rects($d.Id) | Where-Object { $base -notcontains ($_ -join ',') } | Select-Object -First 1
+Shot 'canto-sem-hover'
+if ($r) {
+  [W]::SetCursorPos([int](($r[0] + $r[2]) / 2), [int](($r[1] + $r[3]) / 2)) | Out-Null
+  Start-Sleep -Milliseconds 1200
+  Shot 'canto-hover'
+  # copiar: o ícone à esquerda do ⋯ (centro a 14 + 18 + 4 + 18 + 4 + 9 da borda direita)
+  [W]::Click($r[2] - 14 - 18 - 4 - 18 - 4 - 9, $r[1] + 12 + 9); Start-Sleep -Milliseconds 150
+  Shot 'copiado'
+  "clipboard: $(Get-Clipboard)"
+  "cartão depois de copiar, janelas: $(Windows $d)"
+  Start-Sleep -Milliseconds 1200
+  # o menu ⋯, e dentro dele "Silenciar … por 1 h" (a 1ª entrada: a janela cresceu para baixo, o menu fica nos últimos 120 px dela,
+  # com 4 de margem e 24 por entrada, então a 1ª entrada tem o centro a 120 - 4 - 12 = 104 px da borda de baixo)
+  [W]::Click($r[2] - 14 - 18 - 4 - 9, $r[1] + 12 + 9); Start-Sleep 1
+  Shot 'menu-acoes'
+  $m = Under-Mouse $d $base
+  "menu aberto, janela: $($m -join ',')"
+  if ($m) {
+    [W]::Click([int](($m[0] + $m[2]) / 2), $m[3] - 104)
+    Start-Sleep 2
+  }
+}
+[W]::SetCursorPos(5, 5) | Out-Null
+$base = Windows $d
+Toast 'Verificação' 'Outra mensagem, com o app silenciado'
+$c = Wait-Card $d $base 5
+Shot 'silenciado-sem-cartao'
+"silenciado, janelas: $(Windows $d)"
+"settings (silenciamento; só o AUMID e a hora em segundos Unix):"
+Get-Content "$env:RENANDOCK_CONFIG_DIR\settings.toml" | Select-String -Pattern 'notif_muted_until' -Context 0, 2 | ForEach-Object { $_.ToString() }
+# config limpa de volta (sem o silenciamento) e o dock de pé para o resto da prova
+Stop-Dock
+@"
+language = "pt-BR"
+dock_own_notifications = true
+dock_own_popups = true
+"@ | Set-Content -Encoding UTF8 "$env:RENANDOCK_CONFIG_DIR\settings.toml"
+$d = Dock; Wait-Up $d 12
 
 # estilo de pop-up aplicado fora do update: sem RefCell already borrowed ao criar o cartão
 # cada notificação sai num cartão de vidro separado, com o vidro das ilhas do dock

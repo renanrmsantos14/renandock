@@ -28,7 +28,7 @@ use gpui_kit::*;
 use rf_win::toasts::hint::FullRead;
 use rf_win::toasts::{self, Toast};
 
-use crate::settings::{NotifRule, Settings, rule_for};
+use crate::settings::{self, NotifRule, Settings, is_muted, rule_for};
 
 /// The most cards waiting to be drawn; the oldest are dropped (they are still in the bell).
 pub const QUEUE_CAP: usize = 20;
@@ -49,9 +49,16 @@ pub fn route(rule: NotifRule) -> Route {
     }
 }
 
+/// What a program's notification gets: its rule's route, unless the program is silenced at `now` (`Settings::notif_muted_until`):
+/// that is a layer over the rule and sends it to the bell alone, as the "Bell only" rule does (no pop-up from the dock; Windows'
+/// own banner is kept silenced as for every program the dock has taken over).
+pub fn route_of(rules: &BTreeMap<String, NotifRule>, muted: &BTreeMap<String, i64>, now: i64, aumid: &str) -> Route {
+    if is_muted(muted, aumid, now) { Route::Quiet } else { route(rule_for(rules, aumid)) }
+}
+
 /// The notifications that get a pop-up, in the order given.
-pub fn popups_for(rules: &BTreeMap<String, NotifRule>, fresh: Vec<Toast>) -> Vec<Toast> {
-    fresh.into_iter().filter(|t| route(rule_for(rules, &t.app_id)) == Route::Popup).collect()
+pub fn popups_for(rules: &BTreeMap<String, NotifRule>, muted: &BTreeMap<String, i64>, now: i64, fresh: Vec<Toast>) -> Vec<Toast> {
+    fresh.into_iter().filter(|t| route_of(rules, muted, now, &t.app_id) == Route::Popup).collect()
 }
 
 /// The count for the bell's dot: every notification of the list except those of programs the user told to ignore.
@@ -244,7 +251,14 @@ fn prune_queue(ids: &[u32], cx: &mut App) {
 
 /// One read of the fast path arrived (on the UI thread, from `notif_state`).
 pub fn handle(read: FullRead, cx: &mut App) {
-    let (own, rules) = cx.try_global::<Settings>().map(|s| (s.dock_own_popups, s.notif_rules.clone())).unwrap_or_default();
+    let (own, rules, muted) = cx.try_global::<Settings>().map(|s| (s.dock_own_popups, s.notif_rules.clone(), s.notif_muted_until.clone())).unwrap_or_default();
+    let now = settings::now_unix();
+    // (the silences that are over are taken out of the file when they are read: nothing but the AUMID and a time is kept)
+    if muted.values().any(|until| now >= *until) {
+        settings::update(cx, move |s| {
+            settings::prune_muted(&mut s.notif_muted_until, now);
+        });
+    }
     super::notif_state::counted_by_popups(read.access, counted(&rules, &read.apps), cx);
     // (the full reads also run only for the count, while a program is ignored and the pop-ups are off: then nothing is silenced or shown)
     if !own {
@@ -256,7 +270,7 @@ pub fn handle(read: FullRead, cx: &mut App) {
         }
     }
     let present = read.access.may_read().then(|| read.ids.clone());
-    let shown = popups_for(&rules, read.fresh);
+    let shown = popups_for(&rules, &muted, now, read.fresh);
     if !shown.is_empty() {
         let now = toasts::now_unix_ms();
         for t in &shown {
@@ -300,8 +314,25 @@ mod tests {
         rules.insert("Ign!A".to_string(), NotifRule::Ignore);
         rules.insert("Win!A".to_string(), NotifRule::Windows);
         let fresh = vec![toast(1, "Bell!A"), toast(2, "New!A"), toast(3, "Ign!A"), toast(4, "Win!A"), toast(5, "Shown!A")];
-        let ids: Vec<u32> = popups_for(&rules, fresh).iter().map(|t| t.id).collect();
+        let ids: Vec<u32> = popups_for(&rules, &BTreeMap::new(), 0, fresh).iter().map(|t| t.id).collect();
         assert_eq!(ids, [2, 5], "no rule means Show");
+    }
+
+    #[test]
+    fn a_silenced_program_goes_to_the_bell_until_its_time_and_then_follows_its_rule_again() {
+        let mut rules = BTreeMap::new();
+        rules.insert("Shown!A".to_string(), NotifRule::Show);
+        let mut muted = BTreeMap::new();
+        muted.insert("shown!a".to_string(), 1_000);
+        let fresh = || vec![toast(1, "Shown!A"), toast(2, "Other!X"), toast(3, "SHOWN!A")];
+        let ids = |now: i64| popups_for(&rules, &muted, now, fresh()).iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(500), [2], "silenced (whatever the letter case): no pop-up, the others keep theirs");
+        assert_eq!(ids(1_000), [1, 2, 3], "the time is over: back to the rule");
+        assert_eq!(route_of(&rules, &muted, 500, "Shown!A"), Route::Quiet);
+        assert_eq!(route_of(&rules, &muted, 1_500, "Shown!A"), Route::Popup);
+        // the silence does not change what the bell counts
+        let apps: Vec<String> = ["Shown!A", "Other!X"].map(String::from).to_vec();
+        assert_eq!(counted(&rules, &apps), 2);
     }
 
     #[test]
