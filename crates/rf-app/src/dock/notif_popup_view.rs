@@ -272,7 +272,7 @@ impl PopupPlace {
 /// The top of the card in slot `i` of the cards of `heights` (oldest first), logical px from the stack's top: the newest card is the
 /// bottom one, or the top one in the top corner.
 fn card_top(place: PopupPlace, i: usize, heights: &[f32]) -> f32 {
-    let before = if place.newest_on_top() { &heights[(i + 1).min(heights.len())..] } else { &heights[..i.min(heights.len())] };
+    let before = if place.newest_on_top() { &heights[i + 1..] } else { &heights[..i] };
     before.iter().map(|h| h + GAP).sum()
 }
 
@@ -890,7 +890,7 @@ impl Render for CardView {
         let k = look.k;
         // every size of the card follows the chosen card size
         let z = move |v: f32| px(v * k);
-        let (toast, earlier, open, born, left, leaving, hot, menu) = {
+        let (toast, earlier, earlier_lines, open, born, left, leaving, hot, menu) = {
             let c = self.cards.read(cx);
             let Some(s) = c.slots.iter().find(|s| s.card.id == id) else { return root.into_any_element() };
             let live = s.leaving.is_none();
@@ -900,9 +900,8 @@ impl Render for CardView {
             let shown = expanded_rows(s.card.earlier(), open);
             let before = &s.card.toasts[..s.card.toasts.len() - 1];
             let lines: Vec<SharedString> = before[before.len() - shown..].iter().map(|t| SharedString::from(earlier_line(t, &newest.title))).collect();
-            (newest.clone(), (s.card.earlier(), lines), open, s.born, s.left(now, look.life()), s.leaving, c.hover == Some(id) && live, c.menu == Some(id) && live)
+            (newest.clone(), s.card.earlier(), lines, open, s.born, s.left(now, look.life()), s.leaving, c.hover == Some(id) && live, c.menu == Some(id) && live)
         };
-        let (earlier, earlier_lines) = earlier;
         let place = self.cards.read(cx).place;
         let (env_dark, accent, scale) = cx.try_global::<Env>().map_or((true, 0x0A84FF, 1.0), |e| (e.dark, e.accent, e.scale));
         // the island's colours: those that suit what is behind the glass, eased (as `host::frame_palette` gives the islands); a fixed
