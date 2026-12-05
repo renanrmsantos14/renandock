@@ -2,8 +2,8 @@
 
 - Nível: 2 (pedido amplo, várias superfícies: pop-up, sino, leitor; não cabe numa sessão)
 - Etapa: 5 de 7 Construir
-- Próximo passo: merge do PR #27 · com você; depois tarefa 3 (cartão A) · sozinho
-- Branch e PR: `t3/ux-notificacoes-casos-acoes` · PR #27 (tarefas 1–2)
+- Próximo passo: CI e prints do PR #28 (tarefas 3–4), revisão e qualidade · sozinho
+- Branch e PR: `t3/ux-notificacoes-casos-acoes` · PR #27 mesclado em 05/12/2026 (tarefas 1–2) · branch `t3/ux-notificacoes-pr2`, PR #28 (tarefas 3–4, rascunho até os prints)
 - Protótipo: A (ícones no canto no hover; conversa recolhida mostra só a mais nova + contador). Arquivos em `prototipos/`; B e C descartados
 - Go: 05/12/2026 17:20 por Renan (card; os 4 PRs, tarefas 1–7)
 - PROD: não se aplica (app desktop; release automático no merge da `main`)
@@ -56,8 +56,8 @@ Não verificado:
 |---|---|---|---|---|---|---|
 | 1 | Leitor rico `rf_win::toasts::store`: abre o banco em `mode=ro` (preferir `winsqlite3` do Windows a SQLite embutido), parser puro do XML (launch, imagens, ações, input, progress, scenario), tag/grupo, hora em ticks; casa com o leitor atual; queda para o leitor atual | — | 14, base de 3, 4, 10 | testes do parser com os XML do run 47563472664 + `toasts_probe` no runner mostrando os campos; conferir se `Id` do banco = id do listener | 4 | passou (run 47565501133: 7 de 7 casam por Id; rico com `images=3, inputs=1, actions=3`; sem o banco, `database: NOT read` e o listener segue). Testes unitários: passou (CI do PR #27, job `test`) |
 | 2 | Agrupar: chave (AUMID + tag/grupo, senão título), contador, atualização no lugar, retirada, tempo recomeça; expandir/recolher | 1 | 1, 2, 3, 4 | testes do modelo + prints no `ui-proof` (recolhido, expandido, após retirada) | 5 | passou (run 47566678998, commit 1e0e0de2): prints `agrupado-recolhido` (+3), `agrupado-expandido`, `agrupado-recolhido-de-novo`, `atualizado-no-lugar` (um cartão, texto novo), `retirada` (sem cartão). Revisão Opus: 1 alto e 3 médios corrigidos; ficou sem limite de tempo o cartão expandido (conforme a spec) |
-| 3 | Cartão A: ícones no canto no hover sem mudar altura; menu ⋯ com Silenciar 1 h, Só sino, Ignorar, Dispensar todas; X esconde o grupo | 2 | 5, 8, 9 | prints no `ui-proof` (sem hover, hover, menu) + settings conferidos após cada item | 5 | |
-| 4 | Ações rápidas: Copiar (código de 4–8 dígitos), Adiar 1 h com linha "adiada até" no sino, silenciamento temporário que expira | 3 | 6, 7, 8 | testes puros (código, expiração com relógio falso) + `ui-proof`: área de transferência lida depois do clique; adiar com prazo curto por env de teste | 4/5 | |
+| 3 | Cartão A: ícones no canto no hover sem mudar altura; menu ⋯ com Silenciar 1 h, Só sino, Ignorar, Dispensar todas; X esconde o grupo | 2 | 5, 8, 9 | prints no `ui-proof` (sem hover, hover, menu) + settings conferidos após cada item | 5 | parcial (run 47568391893, commit c3653f11): `menu-acoes`, `silenciado-sem-cartao` e `[notif_muted_until]` passaram; a faixa do canto foi refeita como sobreposição (1640a2ab) e aguarda print |
+| 4 | Ações rápidas: Copiar (código de 4–8 dígitos), Adiar 1 h com linha "adiada até" no sino, silenciamento temporário que expira | 3 | 6, 7, 8 | testes puros (código, expiração com relógio falso) + `ui-proof`: área de transferência lida depois do clique; adiar com prazo curto por env de teste | 4/5 | Copiar passou (`clipboard: 482913`); Adiar construído (1640a2ab), aguardando CI |
 | 5 | Conteúdo rico no cartão: miniatura de imagem local e barra de progresso | 1, 2 | 10 | prints no `ui-proof` com toast de imagem e de progresso atualizado | 5 | |
 | 6 | Abrir na conversa e botões do app: protocolo primeiro; depois ativador COM de app desktop; pacote e resposta só se provados; queda segura | 1, 3 | 11, 12 | runner: toast de protocolo abre a URI. Apps reais (WhatsApp, Teams, Outlook) só no notebook `Betinhos-Renan`, com você | 5 | |
 | 7 | Atalho global para abrir/dispensar a mais recente; opção em Configurações > Notificações; textos pt-BR/en | 3 | 13 | teste do modelo + `ui-proof` enviando a tecla | 5 | |
@@ -66,8 +66,8 @@ Entrega em PRs empilhados: PR 1 = tarefas 1–2; PR 2 = 3–4; PR 3 = 5 e 7; PR 
 Ponto mais fraco: tarefa 6 depende de cada app e o banco não é documentado. Alternativa se cair: ficar com 1–5 e 7 (agrupar, ações rápidas, imagem), abrindo só o app.
 
 ## Pendências e fora de escopo
-- Da revisão do PR #27: o banco é lido também no poll do sino (2 s) e com os pop-ups desligados; uma leitura com o banco ocupado troca `rich` entre Some/None e redesenha o sino. Tratar no PR 2.
-- `atualizado-no-lugar` prova um cartão só com o texto novo, não distingue atualizar de sumir e renascer; cobrir com teste da sequência `handle` no PR 2.
+- Da revisão do PR #27: o poll do sino deixou de ler o banco (1640a2ab). Ficou: o banco ainda é lido com os pop-ups próprios desligados (a via rápida também serve à contagem de apps ignorados).
+- Print `sino-adiada` não existe: o script de prova não abre o painel do sino.
 - Fora: momento errado (tela cheia, compartilhando, Não Perturbe, ausente); agrupar por conversa no sino; chamadas/alarmes seguem no Windows.
 - `tools/diag/wpn_dump.py` e `diag-notif-banco.yml` são do teste; decidir na entrega se ficam.
 
