@@ -75,7 +75,8 @@ function Fail($msg) {
 $now = [int64]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
 $use = [ordered]@{}
 try {
-  $apps = @(Get-StartApps | Where-Object { $_.AppID -and $_.Name } | Select-Object -First 8)
+  # (só ids de app empacotado ou AUMID: os de caminho, "{GUID}\pasta\x.exe", a lista "Todos os apps" do painel grava de outro jeito)
+  $apps = @(Get-StartApps | Where-Object { $_.AppID -and $_.Name -and $_.AppID -notmatch '[\\{}]' } | Select-Object -First 8)
   $n = 30
   foreach ($a in $apps) {
     $use["app:$($a.AppID)"] = [ordered]@{ count = $n; last = $now - 3600; title = $a.Name; detail = ''; target = [ordered]@{ kind = 'app'; id = $a.AppID; name = $a.Name } }
@@ -102,6 +103,7 @@ foreach ($f in 'Proposta Cliente Maio.docx', 'Orçamento 2026.xlsx', 'Apresenta�
 @"
 language = "pt-BR"
 dock_start_recommended = true
+dock_start_grow = false
 "@ | Set-Content -Encoding UTF8 "$env:RENANDOCK_CONFIG_DIR\settings.toml"
 
 # --- dock e painel ----------------------------------------------------------------------------------------------------------------------
