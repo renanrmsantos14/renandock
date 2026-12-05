@@ -124,6 +124,11 @@ pub fn sync(cx: &mut App) {
             super::notif_popups::clear(cx);
         }
     }
+    // (the full reads may stay on for the dot's count while a program is ignored; the cards on the screen still go with their switch:
+    // Windows shows its own banners again from here)
+    if !(on && cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_own_popups)) {
+        super::notif_popups::clear(cx);
+    }
     if on == running {
         return;
     }

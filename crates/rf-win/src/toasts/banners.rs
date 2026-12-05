@@ -198,7 +198,12 @@ fn write_journal(path: &Path, entries: &[Entry]) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(entries).map_err(std::io::Error::other)?)?;
+    // (on the disk before the rename: after a power cut the rename could be there without the bytes, an empty journal that restores
+    // nothing and leaves the programs silenced)
+    let mut f = std::fs::File::create(&tmp)?;
+    std::io::Write::write_all(&mut f, &serde_json::to_vec_pretty(entries).map_err(std::io::Error::other)?)?;
+    f.sync_all()?;
+    drop(f);
     std::fs::rename(&tmp, path)
 }
 

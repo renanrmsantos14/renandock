@@ -128,6 +128,13 @@ pub fn poll(cx: &mut App) {
     }
     cx.spawn(async move |cx| {
         let need_names = lock().names.is_none();
+        // (the rules as the file has them: the dock process writes them too, see `settings::follow_notif_rules`)
+        let before = cx.update(|cx| cx.try_global::<Settings>().map(|s| s.notif_rules.clone()));
+        let followed = cx.background_executor().spawn(async { Settings::load_followed() }).await;
+        let rules_changed = match (before, followed) {
+            (Some(before), Some((fresh, file))) => cx.update(|cx| settings::follow_notif_rules(cx, &before, fresh, file)),
+            _ => false,
+        };
         let (aumids, names, access) = cx
             .background_executor()
             .spawn(async move {
@@ -155,7 +162,7 @@ pub fn poll(cx: &mut App) {
             changed
         };
         LOADING.store(false, Ordering::SeqCst);
-        if changed {
+        if changed || rules_changed {
             cx.update(|cx| cx.refresh_windows());
         }
     })
