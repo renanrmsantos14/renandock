@@ -143,7 +143,12 @@ pub fn add(cards: &mut Vec<Card>, new: Vec<Toast>, cap: usize) {
             continue;
         }
         let key = group_key(&t);
-        match cards.iter().position(|c| c.key == key) {
+        // (a read the database was busy for has no group: the notification then joins the card of its program that has its title,
+        // not a second card of the same conversation)
+        let by_title = || {
+            cards.iter().position(|c| t.rich.is_none() && c.newest().app_id.eq_ignore_ascii_case(&t.app_id) && c.toasts.iter().any(|o| o.title == t.title))
+        };
+        match cards.iter().position(|c| c.key == key).or_else(by_title) {
             Some(ci) => {
                 // (the card that has just heard something is the newest one)
                 let mut c = cards.remove(ci);
@@ -245,27 +250,28 @@ pub fn handle(read: FullRead, cx: &mut App) {
     if !own {
         return;
     }
-    // (an unreadable list is empty, not gone: it takes nothing off the screen)
-    if read.access.may_read() {
-        prune_queue(&read.ids, cx);
-    }
     for t in &read.fresh {
         if !t.app_id.is_empty() {
             super::banner_life::silence_new(&t.app_id, cx);
         }
     }
+    let present = read.access.may_read().then(|| read.ids.clone());
     let shown = popups_for(&rules, read.fresh);
-    if shown.is_empty() {
-        return;
-    }
-    let now = toasts::now_unix_ms();
-    for t in &shown {
-        // (no text: the id and the delay; `created` has a resolution of one second)
-        if t.created > 0 {
-            log::info!("notif popup: {} ms after created", now - t.created * 1000);
+    if !shown.is_empty() {
+        let now = toasts::now_unix_ms();
+        for t in &shown {
+            // (no text: the id and the delay; `created` has a resolution of one second)
+            if t.created > 0 {
+                log::info!("notif popup: {} ms after created", now - t.created * 1000);
+            }
         }
+        enqueue(shown, cx);
     }
-    enqueue(shown, cx);
+    // (after the new ones: an app swapping its notification takes the old id off the list in the same read, and the new one has
+    // to find the old in its card to take its place. An unreadable list is empty, not gone: it takes nothing off the screen)
+    if let Some(ids) = present {
+        prune_queue(&ids, cx);
+    }
 }
 
 #[cfg(test)]
@@ -441,5 +447,18 @@ mod tests {
         add(&mut cards, many, 20);
         assert_eq!(cards[0].toasts.len(), CARD_KEEP);
         assert_eq!(cards[0].newest().id, CARD_KEEP as u32 + 5);
+    }
+
+    #[test]
+    fn a_read_without_the_database_joins_the_card_of_its_title() {
+        let mut first = toast(1, "app");
+        first.title = "Ana".into();
+        first.rich = Some(Box::new(toasts::store::Rich { group: "g1".into(), ..Default::default() }));
+        let mut second = toast(2, "APP");
+        second.title = "Ana".into();
+        let mut cards = Vec::new();
+        add(&mut cards, vec![first, second], 9);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].earlier(), 1);
     }
 }

@@ -612,7 +612,8 @@ impl Cards {
                 None => self.slots.push(Slot { card: c.clone(), born: now, shown_at: now, paused_total: Duration::ZERO, paused_since: paused.then_some(now), leaving: None }),
             }
         }
-        let live: Vec<u32> = self.slots.iter().map(|s| s.card.id).collect();
+        // (a card back to one notification is closed: it does not open by itself when the next one arrives)
+        let live: Vec<u32> = self.slots.iter().filter(|s| s.card.earlier() > 0).map(|s| s.card.id).collect();
         self.expanded.retain(|id| live.contains(id));
         self.start_ticking(cx);
         cx.notify();

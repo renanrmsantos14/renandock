@@ -478,8 +478,9 @@ pub fn uri_of(path: &str) -> String {
     out
 }
 
-const QUERY_TOASTS: &str = "SELECT n.Id, h.PrimaryId, n.Tag, n.\"Group\", n.ArrivalTime, n.Payload FROM Notification n LEFT JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'toast'";
-const QUERY_ALL: &str = "SELECT n.Id, h.PrimaryId, n.Tag, n.\"Group\", n.ArrivalTime, n.Payload FROM Notification n LEFT JOIN NotificationHandler h ON h.RecordId = n.HandlerId";
+// (the newest 400, none above `MAX_PAYLOAD` (262144): a program's flood or a huge toast costs the reader nothing)
+const QUERY_TOASTS: &str = "SELECT n.Id, h.PrimaryId, n.Tag, n.\"Group\", n.ArrivalTime, n.Payload FROM Notification n LEFT JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'toast' AND (n.Payload IS NULL OR length(n.Payload) <= 262144) ORDER BY n.Id DESC LIMIT 400";
+const QUERY_ALL: &str = "SELECT n.Id, h.PrimaryId, n.Tag, n.\"Group\", n.ArrivalTime, n.Payload FROM Notification n LEFT JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE (n.Payload IS NULL OR length(n.Payload) <= 262144) ORDER BY n.Id DESC LIMIT 400";
 
 /// Reads the `Notification` table once, read-only. Blocks for as long as SQLite takes (a few ms; at most [`BUSY_MS`] waiting for
 /// Windows' writer): call it on a worker thread.
