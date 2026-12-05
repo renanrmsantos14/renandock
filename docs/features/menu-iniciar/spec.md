@@ -15,7 +15,7 @@ O painel que abre no logo do dock vira um lançador compacto: busca grande no to
 4. App desinstalado → some da faixa na próxima abertura.
 5. Clicar em Downloads, Documentos, Área de trabalho ou Imagens → abre a pasta no renandock e fecha o painel.
 6. "Recentes" → até 6 arquivos em duas colunas, nome com reticências, data; `dock_start_recommended = false` esconde a seção.
-7. Digitar `980 + 26,5%` → primeira linha com o resultado grande, Enter copia; abaixo, apps e comandos que casam.
+7. Digitar `980 * 1,265` → primeira linha com o resultado grande, Enter copia; abaixo, apps e comandos que casam.
 8. Rodapé: conta, engrenagem (Configurações do Windows), Bloquear, Suspender, Reiniciar, Desligar. Reiniciar e Desligar pedem "Tem certeza?" dentro do painel, como hoje.
 9. Teclado: setas percorrem faixa → pastas → recentes → rodapé; Tab segue a ordem da tela; Esc limpa a busca e depois fecha.
 10. Botão direito num app (faixa ou resultado) → o menu não oferece mais "Fixar em Início".

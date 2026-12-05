@@ -44,6 +44,7 @@
 - Modo crescido (`dock_start_grow`) mantém 720 px fixos: a geometria de `grow.rs` depende disso.
 - Lançar pelo menu de contexto do dock ou soltando arquivos no ícone não conta uso.
 - Primeira abertura do painel cresce quando a leitura chega (pulo visível).
+- A calculadora não aceita `%` (`calc.rs`); cenário 7 passou a usar `980 * 1,265`. Suporte a `%` fica fora de escopo.
 
 ## Retro
 -
