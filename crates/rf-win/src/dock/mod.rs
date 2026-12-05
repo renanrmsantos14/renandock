@@ -31,6 +31,7 @@
 //! | `startkeys` | where the arrows and Tab go in the Start panel for each place its search field can be (to the content, back to the field, the order of the stops) | all of it |
 //! | `startpage` | the Start panel's measures, where Escape leads, the keyboard cursor through the home's sections and the bottom row, the Tab order, the panel's height for the room above the island | all of it |
 //! | `startrecent` | "Önerilenler": the recent documents Windows keeps, chosen newest first, each once, only those still there, with how long ago | the choice |
+//! | `startused` | the Start panel's strip of the most used apps: heaviest use first, only apps still installed, completed with the dock's pins, at most 8 | the choice |
 //! | `startuser` | the account picture Windows keeps for the signed-in user (read-only), the size to try, decoded to a square | the size order, the crop |
 //! | `startpins` | the Start panel's own pinned apps file and its first seeding from the taskbar's pins | all of it |
 //! | `startdrag` | drag and drop in the Start panel: click or drag from the distance moved, which drop slot / the dock's island / elsewhere a point is over, what each kind of item may be dropped on, the order of the pins after a drop, the slide of the tiles that make room, an app's shortcut in the Start menu's folders and the copy a drag carries, an app as a pin of the dock | all of it |
@@ -113,6 +114,7 @@ pub mod startpage;
 pub mod startpane;
 pub mod startpins;
 pub mod startrecent;
+pub mod startused;
 pub mod startuser;
 pub mod status_order;
 pub mod size;

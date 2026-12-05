@@ -96,19 +96,48 @@ pub fn open_task_manager() {
 
 /// A click on an app: start, bring forward or minimise, as `rf_win::dock::model::click_action` decides.
 pub fn click_app(app: &DockApp, foreground: isize) {
-    perform(rf_win::dock::model::click_action(&app.windows, foreground), app.launch.clone(), |_| {});
+    let action = rf_win::dock::model::click_action(&app.windows, foreground);
+    count_new_start(app, action);
+    perform(action, app.launch.clone(), |_| {});
 }
 
 /// [`click_app`] that says how it went: `done` is called from the worker thread when the action is over, with `None` when it worked and
 /// with the sentence for the user (`shellless::start_failure_text`, the one the Start panel shows) when it failed. The dock's icon shakes
 /// on it.
 pub fn click_app_reporting(app: &DockApp, foreground: isize, done: impl FnOnce(Option<String>) + Send + 'static) {
-    perform(rf_win::dock::model::click_action(&app.windows, foreground), app.launch.clone(), done);
+    let action = rf_win::dock::model::click_action(&app.windows, foreground);
+    count_new_start(app, action);
+    perform(action, app.launch.clone(), done);
 }
 
 /// A middle click on an app: another instance.
 pub fn middle_click_app(app: &DockApp) {
-    perform(rf_win::dock::model::middle_click_action(), app.launch.clone(), |_| {});
+    let action = rf_win::dock::model::middle_click_action();
+    count_new_start(app, action);
+    perform(action, app.launch.clone(), |_| {});
+}
+
+/// A new start of an app from the dock counts as a use of it, as an app opened from the Start panel does (`quick_search::remember`:
+/// the strip "En çok kullanılanlar" ranks by it). Bringing a window forward or minimising it is not a start and does not count. The
+/// dock's app is matched to its entry in "All apps" (an app that has none, a program started from a folder of its own, is not counted).
+/// On a thread of its own: it reads the list of apps and the counts' file.
+fn count_new_start(app: &DockApp, action: ClickAction) {
+    if !matches!(action, ClickAction::Start) || app.launch.is_none() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let apps = crate::quick_search::apps();
+        let Some(i) = rf_win::dock::startpins::app_for_dock(&app, &apps) else { return };
+        let entry = &apps[i];
+        crate::quick_search::remember(&crate::quick_search::Item {
+            target: crate::quick_search::Target::App { id: entry.id.clone(), name: entry.name.clone() },
+            title: entry.name.clone(),
+            detail: String::new(),
+            section: crate::quick_search::Section::Apps,
+            score: 0,
+        });
+    });
 }
 
 fn perform(action: ClickAction, launch: Option<Launch>, done: impl FnOnce(Option<String>) + Send + 'static) {

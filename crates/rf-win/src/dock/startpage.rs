@@ -33,6 +33,16 @@ pub const SECTION_GAP: f32 = 24.0;
 pub const HEAD_H: f32 = 28.0;
 /// A recent entry.
 pub const REC_ROW_H: f32 = 52.0;
+/// A tile of the strip of the most used apps: the picture, the name under it and the room around them.
+pub const USED_TILE_H: f32 = 76.0;
+/// The picture of a tile of the strip.
+pub const USED_ICON: f32 = 36.0;
+/// The one line that stands in the strip while no app was used yet.
+pub const USED_EMPTY_H: f32 = 32.0;
+/// A row of the quick folders.
+pub const FOLDER_ROW_H: f32 = 40.0;
+/// Room left under the last section, above the line over the bottom row.
+pub const BODY_BOTTOM: f32 = 12.0;
 /// The bottom row (the account, the gear, the power buttons), without the line above it.
 pub const FOOTER_H: f32 = 48.0;
 /// The room the island's row takes while the island's glass has grown into the panel (`grow.rs`): the line over it and the row of the
@@ -71,6 +81,32 @@ pub fn room_above(glass_top: i32, work_top: i32, scale: f32, gap: f32) -> f32 {
 /// taller than the room above the island would cover it, or leave the screen). At least 1.
 pub fn panel_height(room: f32) -> f32 {
     if room.is_nan() { PANEL_MAX_H } else { room.clamp(1.0, PANEL_MAX_H) }
+}
+
+/// The height of the strip of the most used apps with `n` apps in it: the heading and the tiles, or the one line of text.
+pub fn used_height(n: usize) -> f32 {
+    HEAD_H + if n > 0 { USED_TILE_H } else { USED_EMPTY_H }
+}
+
+/// The height the home needs: the search field, each section with its gap above it (the strip of the most used apps is always there,
+/// `used` is how many apps it has; the quick folders when `folders`; the recent files in `rec_rows` rows, none when 0), the room under
+/// them, the notice when there is one, the line and the bottom row.
+pub fn home_height(used: usize, folders: bool, rec_rows: usize, notice: bool) -> f32 {
+    let mut h = TOP_PAD + SEARCH_H + SECTION_GAP + used_height(used);
+    if folders {
+        h += SECTION_GAP + HEAD_H + FOLDER_ROW_H;
+    }
+    if rec_rows > 0 {
+        h += SECTION_GAP + HEAD_H + rec_rows as f32 * REC_ROW_H;
+    }
+    h + BODY_BOTTOM + if notice { NOTICE_H } else { 0.0 } + DIVIDER_H + FOOTER_H
+}
+
+/// The panel's height for a content `wanted` px tall and `room` px above the island: the content's height, never more than
+/// [`panel_height`] allows (720, or the room), and at least 1.
+pub fn height_for(wanted: f32, room: f32) -> f32 {
+    let most = panel_height(room);
+    if wanted.is_nan() { most } else { wanted.clamp(1.0, most) }
 }
 
 // ---------------------------------------------------------------- Escape
@@ -294,6 +330,29 @@ mod tests {
         assert_eq!(room_above(100, 60, 1.0, 8.0), 32.0);
         assert_eq!(room_above(50, 60, 1.0, 8.0), 0.0, "no room is no negative room");
         assert_eq!(room_above(500, 0, 0.0, 8.0), 492.0, "a scale that was not read is 100 %");
+    }
+
+    #[test]
+    fn the_height_follows_the_content_and_stops_at_the_room() {
+        // a strip with apps, no folders, three rows of recent files: 24 + 44 + 24 + 28 + 76, 24 + 28 + 156, 12, 1 + 48
+        assert_eq!(home_height(8, false, 3, false), 24.0 + 44.0 + 24.0 + 28.0 + 76.0 + 24.0 + 28.0 + 156.0 + 12.0 + 1.0 + 48.0);
+        // no recent files and no apps yet: the one line instead of the tiles, and the panel is much shorter
+        let bare = home_height(0, false, 0, false);
+        assert_eq!(bare, 24.0 + 44.0 + 24.0 + 28.0 + 32.0 + 12.0 + 1.0 + 48.0);
+        assert!(bare < home_height(8, false, 3, false));
+        // each part adds its own room
+        assert!(home_height(8, true, 3, false) > home_height(8, false, 3, false));
+        assert_eq!(home_height(8, false, 3, true) - home_height(8, false, 3, false), NOTICE_H);
+        // the fullest home still fits the panel at full height
+        assert!(home_height(8, true, REC_MAX / REC_COLS, true) <= PANEL_MAX_H);
+        // the height is the content's, held to the room and to 720
+        assert_eq!(height_for(400.0, 900.0), 400.0);
+        assert_eq!(height_for(400.0, 300.0), 300.0, "the room above the island is the limit");
+        assert_eq!(height_for(900.0, 2000.0), PANEL_MAX_H);
+        assert_eq!(height_for(PANEL_MAX_H, 540.0), 540.0);
+        assert_eq!(height_for(f32::NAN, 900.0), PANEL_MAX_H);
+        assert_eq!(height_for(400.0, f32::NAN), 400.0, "a room that was not read is not a limit");
+        assert_eq!(height_for(0.0, 900.0), 1.0);
     }
 
     #[test]

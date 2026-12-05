@@ -382,6 +382,19 @@ fn boost(u: &Use) -> i32 {
     ((u.count as f64).ln_1p() * 60.0 * recency).min(240.0) as i32
 }
 
+/// The apps that were opened before, for the Start panel's strip of the most used ones: the app's id, how much its use weighs now
+/// ([`boost`]: grows with the count, fades over weeks) and when it was last opened (seconds since 1970). Only apps; any order.
+pub(crate) fn app_usage() -> Vec<(String, i32, u64)> {
+    with_usage(|m| {
+        m.values()
+            .filter_map(|u| match &u.target {
+                Target::App { id, .. } => Some((id.clone(), boost(u), u.last)),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
 /// The item was opened after `query` was typed: its use is counted ([`remember`]) and the choice is kept for those letters
 /// ([`remember_pick`]).
 pub(crate) fn remember_for(query: &str, item: &Item) {

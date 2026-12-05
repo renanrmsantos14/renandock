@@ -12,10 +12,27 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rf_win::dock::clock;
 use rf_win::dock::startrecent::{self, Pick, Source, When};
+use rf_win::dock::startused;
 use rf_win::toasts::{self, Ago};
 
 use super::*;
 use crate::dock::cc_model::Words;
+
+/// Where the app menu opens for the keyboard on tile `index` of the strip of the most used apps, in the panel's coordinates: under the
+/// tile's middle.
+pub(super) fn used_menu_point(index: usize) -> Point<Pixels> {
+    let tile_w = (page::PANEL_W - 2.0 * PAD) / page::USED_COLS as f32;
+    point(px(PAD + (index as f32 + 0.5) * tile_w), px(page::TOP_PAD + page::SEARCH_H + page::SECTION_GAP + page::HEAD_H + page::USED_TILE_H))
+}
+
+/// Reads what the strip of the most used apps shows: the use counts of `quick_search` (the apps opened from the panel, the search and
+/// the dock), "All apps" and the dock's pins, put in order by `startused::rank`. Blocks (the file, the shell's list of apps on the first
+/// reading, the known folders): a worker thread.
+fn read_used() -> Vec<AppEntry> {
+    let apps = quick_search::apps();
+    let dock = startused::dock_ids(&crate::dock::own_pins::effective_pins(), &apps);
+    startused::rank(&quick_search::app_usage(), &apps, &dock).into_iter().filter_map(|id| apps.iter().find(|a| a.id == id).cloned()).collect()
+}
 
 /// The account picture's size on the screen.
 const AVATAR: f32 = 28.0;
@@ -110,9 +127,49 @@ impl StartView {
                 let words = Words::current();
                 me.recs = read.into_iter().map(|(pick, date)| RecEntry { line: rec_line(pick.when, &date, words).into(), pick }).collect();
                 me.recs_loaded = true;
+                me.refit(cx);
                 cx.notify();
             });
         }));
+    }
+
+    /// Starts reading the apps of the strip for this opening. The last opening's apps stay on the screen until the reading comes (an
+    /// app that was uninstalled since goes then); the window is placed again if the strip changed its height.
+    pub(super) fn load_used(&mut self, cx: &mut Context<Self>) {
+        let work = cx.background_spawn(async move { read_used() });
+        self._used_task = Some(cx.spawn(async move |this, cx| {
+            let read = work.await;
+            let _ = this.update(cx, |me, cx| {
+                if !me.shown {
+                    return;
+                }
+                me.used = read;
+                me.refit(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The height the content needs now (`startpage::home_height`), or the full height while something is typed (the results need the
+    /// room). The window is given it by `panel::start_height`, which also holds it to the room above the island.
+    pub fn content_height(&self) -> f32 {
+        if !self.query.trim().is_empty() {
+            return page::PANEL_MAX_H;
+        }
+        // (the quick folders are task 3's: no row of theirs yet)
+        page::home_height(self.used.len(), false, self.rec_shown().div_ceil(page::REC_COLS), self.notice.is_some())
+    }
+
+    /// Places the window again when the content's height is no longer the one it was given. Not while the panel is hidden.
+    pub(super) fn refit(&mut self, cx: &mut Context<Self>) {
+        if !self.shown {
+            return;
+        }
+        let h = crate::dock::panel::start_height(self.content_height(), cx);
+        if (h - self.sized_h).abs() > 0.5 {
+            self.sized_h = h;
+            crate::dock::panel::relayout_sized(PanelId::START, (PANEL_W, h), cx);
+        }
     }
 
     /// How many recommended entries are on the screen.
@@ -123,12 +180,17 @@ impl StartView {
     /// How many things each section of the home has, for the keyboard (`startpage::Counts`). The strips of the most used apps and of the
     /// quick folders are empty until their tasks fill them.
     pub(super) fn home_counts(&self) -> page::Counts {
-        page::Counts { used: 0, folders: 0, recs: self.rec_shown() }
+        page::Counts { used: self.used.len().min(page::USED_COLS), folders: 0, recs: self.rec_shown() }
     }
 
-    /// Enter or a click on a thing of a strip that has no content yet (the most used apps: task 2, the quick folders: task 3).
+    /// Enter or a click on a thing of a strip: an app of the most used (opens it, or shows its folder with Ctrl). The quick folders have
+    /// no content yet (task 3).
     pub(super) fn activate_slot(&mut self, spot: Spot, how: How, cx: &mut Context<Self>) {
-        let _ = (spot, how, cx);
+        if let Spot { zone: page::Zone::Used, index } = spot
+            && let Some(app) = self.used.get(index).cloned()
+        {
+            self.activate_app(app, how, cx);
+        }
     }
 
     /// Enter, Ctrl+Enter or a click on a recommended entry: open the document, or show it in its folder.
@@ -169,9 +231,55 @@ impl StartView {
 
     // ------------------------------------------------------------------ the home
 
-    /// The strip of the most used apps (a slot: task 2 draws it here, `page::USED_COLS` to a row, `Spot::used(i)` for the cursor).
-    fn render_used(&mut self, _pal: Palette, _theme: ThemePalette, _cx: &mut Context<Self>) -> Option<AnyElement> {
-        None
+    /// The strip of the most used apps: the heading with its quiet note at the right, then one row of `page::USED_COLS` equal tiles (the
+    /// app's picture, its name under it, cut with an ellipsis when it is long). Before any app was used, one line of text instead.
+    fn render_used(&mut self, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (text, secondary) = (pal.text().hsla(), pal.text_secondary().hsla());
+        let note = div().text_size(px(11.)).text_color(secondary).child(t!("kendiliğinden öğrenir"));
+        let head = h_flex().h(px(page::HEAD_H)).items_center().justify_between().child(heading(t!("En çok kullanılanlar"), text)).child(note);
+        let apps: Vec<AppEntry> = self.used.iter().take(page::USED_COLS).cloned().collect();
+        let body = if apps.is_empty() {
+            div().h(px(page::USED_EMPTY_H)).w_full().flex().items_center().text_size(px(13.)).text_color(secondary).truncate().child(t!("En çok kullandığınız uygulamalar burada görünür.")).into_any_element()
+        } else {
+            let (hover, sel_fill, accent) = (pal.hover_fill().hsla(), theme.selection, theme.accent);
+            let mut row = h_flex().w_full().h(px(page::USED_TILE_H));
+            for (i, app) in apps.iter().enumerate() {
+                let selected = self.spot == Some(Spot::used(i));
+                let icon = self.app_picture(app, page::USED_ICON, pal, cx);
+                let (click_app, menu_app) = (app.clone(), app.clone());
+                row = row.child(
+                    v_flex()
+                        .id(("used", i))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(page::USED_TILE_H))
+                        .px(px(2.))
+                        .gap(px(6.))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(if selected { accent } else { gpui_kit::transparent_black() })
+                        .cursor_pointer()
+                        .when(selected, |d| d.bg(sel_fill))
+                        .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                        .child(div().size(px(page::USED_ICON)).flex_shrink_0().flex().items_center().justify_center().child(icon))
+                        .child(div().w_full().text_size(px(11.)).text_center().truncate().child(SharedString::from(app.name.clone())))
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                            if this.click_allowed() {
+                                this.activate_app(click_app.clone(), if ev.modifiers().control { How::ShowInFolder } else { How::Open }, cx)
+                            }
+                        }))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(menu_app.clone(), ev.position, cx))),
+                );
+            }
+            // (fewer than eight apps: the empty places keep the tiles as wide as in a full row)
+            for _ in apps.len()..page::USED_COLS {
+                row = row.child(div().flex_1().min_w_0());
+            }
+            row.into_any_element()
+        };
+        Some(v_flex().w_full().flex_shrink_0().child(head).child(body).into_any_element())
     }
 
     /// The quick folders (a slot: task 3 draws them here, `page::FOLDER_COLS` to a row, `Spot::folder(i)` for the cursor).
@@ -310,7 +418,7 @@ mod tests {
 
     #[test]
     fn the_panels_words_have_english_pairs() {
-        for key in ["Önerilenler", "Kilitle", "Uyku", "Yeniden başlat", "Bilgisayarı kapat", "Ayarlar", "Emin misiniz?", "Son eklenen", "Az önce", "önce", "dk", "sa", "dün", "Başlat'ta önerilenler"] {
+        for key in ["Önerilenler", "Kilitle", "Uyku", "Yeniden başlat", "Bilgisayarı kapat", "Ayarlar", "Emin misiniz?", "Son eklenen", "Az önce", "önce", "dk", "sa", "dün", "Başlat'ta önerilenler", "En çok kullanılanlar", "kendiliğinden öğrenir", "En çok kullandığınız uygulamalar burada görünür."] {
             assert!(crate::i18n_en::EN.iter().any(|(k, _)| *k == key), "no English pair for {key:?}");
         }
     }

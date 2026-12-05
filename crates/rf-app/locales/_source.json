@@ -15465,5 +15465,23 @@
   "key": "Önizleme açılıyor…",
   "tr": "Önizleme açılıyor…",
   "en": "Opening the preview…"
+ },
+ {
+  "id": "78dcdb44",
+  "key": "En çok kullanılanlar",
+  "tr": "En çok kullanılanlar",
+  "en": "Most used"
+ },
+ {
+  "id": "6ab157bc",
+  "key": "kendiliğinden öğrenir",
+  "tr": "kendiliğinden öğrenir",
+  "en": "learns on its own"
+ },
+ {
+  "id": "de7c0ed2",
+  "key": "En çok kullandığınız uygulamalar burada görünür.",
+  "tr": "En çok kullandığınız uygulamalar burada görünür.",
+  "en": "The apps you use most appear here."
  }
 ]

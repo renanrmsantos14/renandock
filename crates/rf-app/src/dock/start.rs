@@ -176,6 +176,11 @@ pub struct StartView {
     recs_wanted: bool,
     recs_loaded: bool,
     _recs_task: Option<Task<()>>,
+    /// "En çok kullanılanlar": the apps of the strip (the ranking of `rf_win::dock::startused`, read at each opening; the last opening's stay
+    /// until the new reading comes), and the height the window was last given.
+    used: Vec<AppEntry>,
+    _used_task: Option<Task<()>>,
+    sized_h: f32,
 
     // the interface
     input: Entity<InputState>,
@@ -429,6 +434,9 @@ impl StartView {
             recs_wanted: true,
             recs_loaded: false,
             _recs_task: None,
+            used: Vec::new(),
+            _used_task: None,
+            sized_h: PANEL_H,
             input,
             placeholder_short: false,
             query: String::new(),
@@ -502,6 +510,9 @@ impl StartView {
         quick_search::reload_usage();
         self.load_data(cx);
         self.load_recs(cx);
+        self.load_used(cx);
+        // (the window is placed from the content it has at this point; the readings that come later place it again)
+        self.sized_h = super::panel::start_height(self.content_height(), cx);
         cx.notify();
     }
 
@@ -596,6 +607,7 @@ impl StartView {
         // (the pictures of the entries recommended now stay too: at most six, and the next opening shows them at once)
         self.trim_icons_on_hide();
         self._recs_task = None;
+        self._used_task = None;
         self.reset_query(window, cx);
         cx.notify();
     }
@@ -612,6 +624,7 @@ impl StartView {
 
     fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.notice = Some(text.into());
+        self.refit(cx);
         cx.notify();
     }
 
@@ -707,6 +720,8 @@ impl StartView {
         self.sel_ix = 0;
         self.pending = None;
         self.app_menu = None;
+        // (the results need the room; the home needs what it holds)
+        self.refit(cx);
         if !search::wants_files(&q) {
             self._search = None;
             self._files = None;
@@ -1079,8 +1094,11 @@ impl StartView {
                 _ => None,
             };
         }
-        // (the home's things have no app menu: a recent entry is a document, the bottom row's are buttons)
-        None
+        // (the strip of the most used apps has the app menu; a recent entry is a document and the bottom row's are buttons)
+        match self.spot {
+            Some(Spot { zone: page::Zone::Used, index }) => self.used.get(index).map(|app| (app.clone(), home::used_menu_point(index))),
+            _ => None,
+        }
     }
 
     /// Enter (`Open`) or Ctrl+Enter (`ShowInFolder`) on what the cursor or the selection is on.
