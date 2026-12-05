@@ -2,7 +2,7 @@
 
 - Nível: 2 (refazer do zero o painel Iniciar: ~5,7 mil linhas em `crates/rf-app/src/dock/start*.rs` e `crates/rf-win/src/dock/start*.rs`, pedido ainda vago)
 - Etapa: 5 de 7 Construir
-- Próximo passo: tarefas 3 e 4 (pastas, recentes e conta) · sozinho
+- Próximo passo: tarefas 5 (limpeza) e 6 (prova de UI) · sozinho
 - Branch e PR: t3/redesenhar-menu-iniciar-windows · ainda não
 - Protótipo: 3 variações mostradas em 05/12/2026 (A faixa de fixados, B mais usados automático, C sem apps) + estado digitando; escolhida B (`prototipo-b.html`)
 - Go: 05/12/2026 17:31 por Renan (clique no card)
@@ -35,8 +35,8 @@
 |---|---|---|---|---|---|---|
 | 1 | Casca nova: busca no topo, conteúdo, rodapé enxuto com 4 ações de energia; sai página Todos e grade (`startpage`, `startkeys`, `start.rs`, `start_home.rs`, `start_row.rs`) | — | 1, 8, 9, 11 | testes `rf-win` no CI + print `menu-iniciar` | 4 | commit 331ea09f; CI verde (run 47567131237: test, check-arm64); print pendente (tarefa 6) |
 | 2 | Faixa Mais usados (ranking do uso, fallback dock, desinstalado some) + dock conta cliques | 1 | 2, 3, 4 | testes de ranking no CI + print | 4 | commits 5abf158e + fix PANEL_W; CI verde (run 47568798869); print pendente (tarefa 6) |
-| 3 | Pastas rápidas (Known Folders → renandock) | 1 | 5 | print + clique no notebook | 5 | |
-| 4 | Recentes enxutos (reuso `startrecent`) e resultado de conta em destaque | 1 | 6, 7 | print digitando `980 + 26,5%` | 4 | |
+| 3 | Pastas rápidas (Known Folders → renandock) | 1 | 5 | print + clique no notebook | 5 | commit 83e010ac; CI verde (run 47569774930); print pendente |
+| 4 | Recentes enxutos (reuso `startrecent`) e resultado de conta em destaque | 1 | 6, 7 | print digitando `980 + 26,5%` | 4 | commit eb635b04; CI verde (run 47569774930); calc entrou no painel (antes só na busca rápida); print pendente |
 | 5 | Limpeza: "Fixar em Início", `startpins`/`startdrag` órfãos, textos órfãos e novos nos locales | 2 | 10 | `cargo test` + `rg` sem órfãos no CI | 3 | |
 | 6 | Prova de UI: `tools/ui-proof/menu-iniciar.ps1` + regra no `ui-proof.yml` | 1 | 1–9 | prints comentados no PR | 4 | |
 
