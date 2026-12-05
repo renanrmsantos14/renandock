@@ -172,7 +172,9 @@ fn read(listener: Option<&UserNotificationListener>) -> Option<Snapshot> {
     }
     let list = l.GetNotificationsAsync(NotificationKinds::Toast).ok().and_then(|op| op.join().ok())?;
     let n = list.Size().unwrap_or(0);
-    let toasts = (0..n).filter_map(|i| list.GetAt(i).ok()).filter_map(|item| read_toast(&item)).collect();
+    let mut toasts: Vec<Toast> = (0..n).filter_map(|i| list.GetAt(i).ok()).filter_map(|item| read_toast(&item)).collect();
+    // (the opening argument, pictures and buttons, from Windows' database; when it cannot be read the toasts stay as they are)
+    super::store::enrich_from_disk(&mut toasts);
     Some(Snapshot { access, toasts, remove_refused: false })
 }
 
@@ -204,7 +206,7 @@ fn read_toast(n: &UserNotification) -> Option<Toast> {
     let mut it = texts.into_iter();
     let title = cut(it.next().unwrap_or_default().trim(), MAX_TITLE);
     let body = cut(&it.collect::<Vec<_>>().join("\n"), MAX_BODY);
-    Some(Toast { id, app_id, app, title, body, created })
+    Some(Toast { id, app_id, app, title, body, created, rich: None })
 }
 
 fn cut(s: &str, max: usize) -> String {

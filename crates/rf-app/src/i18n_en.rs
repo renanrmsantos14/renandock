@@ -2552,4 +2552,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Son açılanlar", "Recent"),
     ("Daha fazla", "More"),
     ("Enter kopyalar", "Enter copies"),
+    ("Önceki bildirimleri göster", "Show earlier notifications"),
+    ("Önceki bildirimleri gizle", "Hide earlier notifications"),
 ];

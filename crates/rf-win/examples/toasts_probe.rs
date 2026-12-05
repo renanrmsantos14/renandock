@@ -4,6 +4,10 @@
 //!
 //!     cargo run -p rf-win --example toasts_probe --offline            (one reading, two polls, a short dot test)
 //!     cargo run -p rf-win --example toasts_probe --offline -- 30      (also counts the events of the notification folder for 30 s)
+//!
+//! The database section (`-- the database`) prints, per notification, the listener's id, the database row it was given and how
+//! (by id or by content), and the NAMES of the rich fields it has, with counts. `RF_TOASTS_PROBE_FULL=1` also prints their contents
+//! (opening argument, pictures, buttons): only for a test machine whose notifications are made up by the test itself.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
@@ -77,6 +81,8 @@ fn main() {
         println!("(access is not granted: the panel would show its one line and the button to {})", toasts::PRIVACY_PAGE);
     }
 
+    probe_store(&first_snap.toasts);
+
     println!("-- two polls apart: does the list flicker?");
     w.refresh();
     // a second reading that differs from the first is told; one that is the same is not (that is the point)
@@ -129,4 +135,81 @@ fn main() {
     drop(dot);
     std::thread::sleep(Duration::from_millis(300));
     println!("done");
+}
+
+/// The database section: whether `wpndatabase.db` can be read, and what each notification of the listener gained from it. Both ways
+/// of matching are tried on their own for every notification, so the output says whether the database's `Id` is the listener's.
+fn probe_store(list: &[toasts::Toast]) {
+    use toasts::store;
+    println!("-- the database (wpndatabase.db, read-only)");
+    let full = std::env::var("RF_TOASTS_PROBE_FULL").is_ok_and(|v| v == "1");
+    let started = Instant::now();
+    let rows = match store::read_rows() {
+        Ok(r) => r,
+        Err(e) => {
+            println!("database: NOT read ({e}); the listener's texts are used as they are");
+            return;
+        }
+    };
+    let xmls = store::parse_rows(&rows.rows);
+    println!(
+        "database: {} rows in {} ms (toasts only: {}), {} parse as toasts; listener: {} notifications",
+        rows.rows.len(),
+        started.elapsed().as_millis(),
+        rows.toast_only,
+        xmls.iter().filter(|x| x.is_some()).count(),
+        list.len()
+    );
+    let mut copy = list.to_vec();
+    for t in &mut copy {
+        t.rich = None;
+    }
+    let stats = store::enrich(&mut copy, &rows.rows);
+    println!("enrich: {} by id, {} by content, {} without a row", stats.by_id, stats.by_content, stats.unmatched);
+    let none = vec![false; rows.rows.len()];
+    let (mut id_ok, mut same_row) = (0, 0);
+    for (t, e) in list.iter().zip(&copy) {
+        let by_id = store::id_match(t, &rows.rows, &xmls);
+        let by_content = store::content_match(t, &rows.rows, &xmls, &none);
+        id_ok += usize::from(by_id.is_some());
+        same_row += usize::from(by_id.is_some() && by_id == by_content);
+        let row_id = |i: Option<usize>| i.map_or("-".to_string(), |i| rows.rows[i].id.to_string());
+        print!("listener id {} | row by id {} | row by content {} | taken: ", t.id, row_id(by_id), row_id(by_content));
+        let Some(r) = e.rich.as_ref() else {
+            println!("none");
+            continue;
+        };
+        let mut fields = Vec::new();
+        for (name, has) in [("tag", !r.tag.is_empty()), ("group", !r.group.is_empty()), ("launch", !r.launch.is_empty()), ("activationType", !r.activation.is_empty()), ("scenario", !r.scenario.is_empty()), ("attribution", !r.attribution.is_empty()), ("progress", r.progress.is_some())] {
+            if has {
+                fields.push(name.to_string());
+            }
+        }
+        for (name, n) in [("images", r.images.len()), ("inputs", r.inputs.len()), ("actions", r.actions.len())] {
+            if n > 0 {
+                fields.push(format!("{name}={n}"));
+            }
+        }
+        let gap_ms = if t.created > 0 && r.arrival_ticks > 0 { r.arrival_ticks.div_euclid(10_000) - (t.created + 11_644_473_600) * 1000 } else { 0 };
+        println!("row {} by {:?} | arrival - listener time: {} ms | fields: {}", r.store_id, r.matched, gap_ms, if fields.is_empty() { "-".to_string() } else { fields.join(", ") });
+        if full {
+            println!("   launch={:?} activation={:?} scenario={:?} tag={:?} group={:?}", r.launch, r.activation, r.scenario, r.tag, r.group);
+            for i in &r.images {
+                println!("   image src={:?} placement={:?} crop={:?}", i.src, i.placement, i.crop);
+            }
+            if let Some(p) = &r.progress {
+                println!("   progress title={:?} value={:?} permille={:?} valueString={:?} status={:?}", p.title, p.value, p.permille, p.value_text, p.status);
+            }
+            for i in &r.inputs {
+                println!("   input id={:?} type={:?} placeholder={:?}", i.id, i.kind, i.placeholder);
+            }
+            for a in &r.actions {
+                println!("   action content={:?} arguments={:?} activation={:?} input={:?}", a.content, a.arguments, a.activation, a.input_id);
+            }
+        }
+    }
+    println!("database Id = listener id: {id_ok} of {} matched by id, {same_row} of them the same row as by content", list.len());
+    if let Some(t) = list.first() {
+        println!("the reader's own enrichment of the first notification: {:?}", t.rich);
+    }
 }

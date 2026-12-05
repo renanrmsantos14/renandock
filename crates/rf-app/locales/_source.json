@@ -15453,5 +15453,17 @@
   "key": "Enter kopyalar",
   "tr": "Enter kopyalar",
   "en": "Enter copies"
+ },
+ {
+  "id": "7de436dc",
+  "key": "Önceki bildirimleri göster",
+  "tr": "Önceki bildirimleri göster",
+  "en": "Show earlier notifications"
+ },
+ {
+  "id": "5a8419d1",
+  "key": "Önceki bildirimleri gizle",
+  "tr": "Önceki bildirimleri gizle",
+  "en": "Hide earlier notifications"
  }
 ]
