@@ -73,7 +73,6 @@ const QUIET: Duration = Duration::from_millis(350);
 const RESULT_H: f32 = 46.0;
 const MENU_W: f32 = 236.0;
 const MENU_ROW: f32 = 34.0;
-#[cfg(test)]
 const PANEL_W: f32 = super::panel::START_SIZE.0;
 const PANEL_H: f32 = super::panel::START_SIZE.1;
 /// The main app is waited for this long (and asked every 1.5 s) after the user chose to start it.
