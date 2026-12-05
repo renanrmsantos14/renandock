@@ -1,11 +1,11 @@
 # UX das notificações (todos os casos e ações)
 
 - Nível: 2 (pedido amplo, várias superfícies: pop-up, sino, leitor; não cabe numa sessão)
-- Etapa: 4 de 7 Go
-- Próximo passo: card do Go · com você
+- Etapa: 5 de 7 Construir
+- Próximo passo: tarefa 1 (leitor rico do banco) · sozinho
 - Branch e PR: `t3/ux-notificacoes-casos-acoes` · sem PR
 - Protótipo: A (ícones no canto no hover; conversa recolhida mostra só a mais nova + contador). Arquivos em `prototipos/`; B e C descartados
-- Go:
+- Go: 05/12/2026 17:20 por Renan (card; os 4 PRs, tarefas 1–7)
 - PROD: não se aplica (app desktop; release automático no merge da `main`)
 - Atualizado: 05/12/2026
 
