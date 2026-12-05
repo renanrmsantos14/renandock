@@ -11,7 +11,9 @@ on:
     types: [opened, synchronize, reopened, labeled]
 
 concurrency:
-  group: release-build-${{ github.event.pull_request.number || github.ref }}
+  # (the label check is part of the group: without it, adding any other label to the pull request started a run whose job is
+  # skipped, and that run cancelled the real build in progress)
+  group: release-build-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'build-release') }}
   cancel-in-progress: true
 
 jobs:
