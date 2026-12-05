@@ -2563,4 +2563,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Bu uygulamayı yoksay", "Ignore this app"),
     ("Tümünü kapat", "Dismiss all"),
     ("{time} saatine kadar sessizde", "muted until {time}"),
+    ("1 saat ertele", "Snooze for 1 h"),
+    ("{time} saatine kadar ertelendi", "snoozed until {time}"),
 ];

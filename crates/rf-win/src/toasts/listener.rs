@@ -73,7 +73,7 @@ pub fn watch(poll: Duration, callback: impl Fn(&Snapshot) + Send + 'static) -> W
         loop {
             let reading = match fake {
                 Some(f) => Some(fake_snapshot(f, fake_list.as_deref().unwrap_or_default())),
-                None => read(listener.as_ref()),
+                None => read(listener.as_ref(), false),
             };
             // (a reading that failed tells nobody and teaches nothing: see `take_turn`)
             if let Some(snap) = take_turn(reading, &mut removal, refused, removal_on, &mut last) {
@@ -164,7 +164,10 @@ fn raw_access(l: &UserNotificationListener) -> RawAccess {
 
 /// One reading of the list. Blocks for the few milliseconds the call takes (this thread is not the UI's). `None` when the list could
 /// not be had this time although access is granted (a passing error of Windows' notification service): that is not an empty list.
-fn read(listener: Option<&UserNotificationListener>) -> Option<Snapshot> {
+/// `rich`: also read Windows' database (opening argument, pictures, tag and group: what the pop-up cards use). The bell's panel does
+/// not use any of it, so its 2 s poll asks for `false`: no database read there, and a busy database cannot make `Toast::rich` flip
+/// between `Some` and `None` (which `Toast`'s `==` sees as a change and redraws the panel for).
+fn read(listener: Option<&UserNotificationListener>, rich: bool) -> Option<Snapshot> {
     let Some(l) = listener else { return Some(Snapshot::empty(Access::Unavailable)) };
     let access = access_of(raw_access(l));
     if !access.may_read() {
@@ -174,7 +177,9 @@ fn read(listener: Option<&UserNotificationListener>) -> Option<Snapshot> {
     let n = list.Size().unwrap_or(0);
     let mut toasts: Vec<Toast> = (0..n).filter_map(|i| list.GetAt(i).ok()).filter_map(|item| read_toast(&item)).collect();
     // (the opening argument, pictures and buttons, from Windows' database; when it cannot be read the toasts stay as they are)
-    super::store::enrich_from_disk(&mut toasts);
+    if rich {
+        super::store::enrich_from_disk(&mut toasts);
+    }
     Some(Snapshot { access, toasts, remove_refused: false })
 }
 
@@ -252,5 +257,19 @@ pub fn read_now() -> Option<Snapshot> {
     }
     init_mta();
     let l = UserNotificationListener::Current().ok()?;
-    read(Some(&l))
+    read(Some(&l), true)
+}
+
+/// The ids of the notifications Windows lists now, read once on the calling thread (a worker; it starts COM as MTA), without the
+/// database: for what only has to know whether a notification is still there (the snoozed ones coming back). `None` when the list
+/// cannot be had this time.
+pub fn ids_now() -> Option<(Access, Vec<u32>)> {
+    if let Some(f) = fake_from_env() {
+        let s = fake_snapshot(f, &fake_toasts(now_unix()));
+        return Some((s.access, s.toasts.iter().map(|t| t.id).collect()));
+    }
+    init_mta();
+    let l = UserNotificationListener::Current().ok()?;
+    let s = read(Some(&l), false)?;
+    Some((s.access, s.toasts.iter().map(|t| t.id).collect()))
 }

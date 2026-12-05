@@ -15519,5 +15519,17 @@
   "key": "{time} saatine kadar sessizde",
   "tr": "{time} saatine kadar sessizde",
   "en": "muted until {time}"
+ },
+ {
+  "id": "4c455a58",
+  "key": "1 saat ertele",
+  "tr": "1 saat ertele",
+  "en": "Snooze for 1 h"
+ },
+ {
+  "id": "986a8440",
+  "key": "{time} saatine kadar ertelendi",
+  "tr": "{time} saatine kadar ertelendi",
+  "en": "snoozed until {time}"
  }
 ]

@@ -126,9 +126,9 @@ if ($r) {
   [W]::SetCursorPos([int](($r[0] + $r[2]) / 2), [int](($r[1] + $r[3]) / 2)) | Out-Null
   Start-Sleep 2
   Shot '05-mouse-em-cima-depois-de-8s'
-  # os ícones do canto (só com o mouse em cima), da direita para a esquerda: margem 14, x 18, vão 4, "⋯" 18, vão 4, copiar 18 (entre
-  # copiar e "⋯" fica o lugar do futuro "Adiar"); a linha do título fica a 12 + 9 do topo. Só o "⋯" abre o menu; o mouse em cima
-  # sozinho não abre. O menu cresce a janela, então o retângulo do cartão é lido de novo (o mouse continua dentro dele).
+  # a faixa de ícones do canto (só com o mouse em cima, sobreposta à linha do título), da direita para a esquerda: margem 14, x 18,
+  # vão 4, "⋯" 18, vão 4, adiar 18, vão 4, copiar 18; a linha do título fica a 12 + 9 do topo. Só o "⋯" abre o menu; o mouse em
+  # cima sozinho não abre. O menu cresce a janela, então o retângulo do cartão é lido de novo (o mouse continua dentro dele).
   $mx = $r[2] - 14 - 18 - 4 - 9; $my = $r[1] + 12 + 9
   [W]::Click($mx, $my); Start-Sleep 1
   Shot '05b-menu-aberto'
@@ -170,9 +170,9 @@ $env:LOCALAPPDATA = $real; Remove-Item Env:RF_TOASTS_PROBE_FULL
 
 # conversa agrupada: 4 notificações do mesmo app com o mesmo título viram um cartão com "+3" e a setinha ⌄; a setinha abre as anteriores
 # (a mais nova embaixo) e fecha de novo. Posições (px, escala 100% do runner) a partir do retângulo do cartão: linha do título a
-# 12 + 9 do topo; a linha do título deixa livres à direita 84 px para os ícones do canto (4 lugares de 18 com vãos de 4): margem 14,
-# 84, e a setinha (18) logo antes deles, com o centro a 14 + 84 + 9 da borda direita do cartão.
-$arrow = 14 + 84 + 9
+# 12 + 9 do topo; com o mouse em cima a faixa do canto cobre a hora e leva, da esquerda: pílula +N, setinha (18), copiar, adiar, "⋯",
+# x (18 cada, vãos de 4, margem 14): o centro da setinha fica a 14 + 4 * (18 + 4) + 9 da borda direita do cartão.
+$arrow = 14 + 4 * (18 + 4) + 9
 Start-Sleep 7
 $base = Windows $d
 Toast 'Conversa agrupada' 'Mensagem 1 de 4'
@@ -185,6 +185,7 @@ $r = [W]::Rects($d.Id) | Where-Object { $base -notcontains ($_ -join ',') } | Se
 if ($r) {
   [W]::SetCursorPos([int](($r[0] + $r[2]) / 2), [int](($r[1] + $r[3]) / 2)) | Out-Null
   Start-Sleep 1
+  Shot 'agrupado-hover'
   [W]::Click($r[2] - $arrow, $r[1] + 12 + 9); Start-Sleep 1
   Shot 'agrupado-expandido'
   # (a janela cresceu: a linha do título subiu junto com o topo dela)
@@ -230,8 +231,8 @@ if ($r) {
   [W]::SetCursorPos([int](($r[0] + $r[2]) / 2), [int](($r[1] + $r[3]) / 2)) | Out-Null
   Start-Sleep -Milliseconds 1200
   Shot 'canto-hover'
-  # copiar: o ícone à esquerda do ⋯ (centro a 14 + 18 + 4 + 18 + 4 + 9 da borda direita)
-  [W]::Click($r[2] - 14 - 18 - 4 - 18 - 4 - 9, $r[1] + 12 + 9); Start-Sleep -Milliseconds 150
+  # copiar: o primeiro ícone da faixa, à esquerda do adiar (centro a 14 + 3 * (18 + 4) + 9 da borda direita)
+  [W]::Click($r[2] - 14 - 3 * (18 + 4) - 9, $r[1] + 12 + 9); Start-Sleep -Milliseconds 150
   Shot 'copiado'
   "clipboard: $(Get-Clipboard)"
   "cartão depois de copiar, janelas: $(Windows $d)"
@@ -262,7 +263,35 @@ language = "pt-BR"
 dock_own_notifications = true
 dock_own_popups = true
 "@ | Set-Content -Encoding UTF8 "$env:RENANDOCK_CONFIG_DIR\settings.toml"
+# adiar (cenário 7): a duração do adiamento é de 1 h; a env RENANDOCK_SNOOZE_SECS (lida uma vez, na partida do dock) a troca por 8 s para
+# esta prova. O dock sobe de novo com ela e a env sai antes do próximo reinício. O texto da notificação é dado de teste.
+$env:RENANDOCK_SNOOZE_SECS = '8'
 $d = Dock; Wait-Up $d 12
+[W]::SetCursorPos(5, 5) | Out-Null
+$base = Windows $d
+Toast 'Lembrete' 'Ligar para o cliente às 16h'
+$c = Wait-Card $d $base 10
+Start-Sleep -Milliseconds 800
+$r = [W]::Rects($d.Id) | Where-Object { $base -notcontains ($_ -join ',') } | Select-Object -First 1
+if ($r) {
+  [W]::SetCursorPos([int](($r[0] + $r[2]) / 2), [int](($r[1] + $r[3]) / 2)) | Out-Null
+  Start-Sleep -Milliseconds 1200
+  Shot 'adiar-antes'
+  # adiar: o segundo ícone da faixa (centro a 14 + 2 * (18 + 4) + 9 da borda direita); não abre o app
+  [W]::Click($r[2] - 14 - 2 * (18 + 4) - 9, $r[1] + 12 + 9)
+  $t0 = Get-Date
+  [W]::SetCursorPos(5, 5) | Out-Null
+  Start-Sleep 2
+  Shot 'adiado-sumiu'
+  "adiado, janelas: $(Windows $d)"
+  $base = Windows $d
+  $back = Wait-Card $d $base 14
+  "voltou $([int]((Get-Date) - $t0).TotalSeconds) s depois do clique (adiamento de 8 s): $($null -ne $back)"
+  Start-Sleep -Milliseconds 800
+  Shot 'adiado-voltou'
+}
+[W]::SetCursorPos(5, 5) | Out-Null
+Remove-Item Env:RENANDOCK_SNOOZE_SECS
 
 # estilo de pop-up aplicado fora do update: sem RefCell already borrowed ao criar o cartão
 # cada notificação sai num cartão de vidro separado, com o vidro das ilhas do dock

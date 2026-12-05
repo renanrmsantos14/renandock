@@ -25,6 +25,9 @@
 //!
 //! THE KEYBOARD. Up and Down walk the notifications, Enter starts the program of the one under the cursor, Delete removes it (when
 //! removing is offered), Escape closes, Tab visits the buttons.
+//!
+//! SNOOZED. The panel runs in the dock's own process, so a notification a pop-up card has snoozed (`notif_popups`, in memory only) shows
+//! "snoozed until HH:MM" small on its title's line, in the user's own time format.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -87,6 +90,8 @@ pub struct NotifView {
     icons: IconCache,
     /// The user's date pattern and AM / PM words, for the date of an old notification.
     date_pattern: String,
+    /// The user's short time pattern (for "snoozed until 15:30").
+    time_pattern: String,
     am: String,
     pm: String,
     /// The height last given to the window (logical px).
@@ -125,6 +130,7 @@ impl NotifView {
             scroll: ScrollHandle::new(),
             icons: IconCache::default(),
             date_pattern: "dd.MM.yyyy".into(),
+            time_pattern: "HH:mm".into(),
             am: "AM".into(),
             pm: "PM".into(),
             reported: 0.0,
@@ -181,7 +187,7 @@ impl NotifView {
         self.order.clear();
         self.cursor = None;
         let f = clock::system_formats();
-        (self.date_pattern, self.am, self.pm) = (f.date, f.am, f.pm);
+        (self.date_pattern, self.time_pattern, self.am, self.pm) = (f.date, f.time, f.am, f.pm);
         self.reported = self.height(cx);
         self.start_live(cx);
         notif_state::panel_open(true, cx);
@@ -466,6 +472,13 @@ impl NotifView {
         toasts::local_clock(created).map(|t| clock::format_pattern(&self.date_pattern, &t, &self.am, &self.pm)).unwrap_or_default()
     }
 
+    /// "snoozed until 15:30" for a notification a pop-up card snoozed (the dock's memory: `notif_popups::snoozed_until`), in the user's own
+    /// time format.
+    fn snoozed_text(&self, until: i64) -> String {
+        let time = toasts::local_clock(until).map(|t| clock::format_pattern(&self.time_pattern, &t, &self.am, &self.pm)).unwrap_or_default();
+        t!("{time} saatine kadar ertelendi").replace("{time}", &time)
+    }
+
     /// `removable` comes from the snapshot being drawn (which `render` has taken out of `self` for the drawing: asking `self` here would
     /// always say no and the x would never be drawn).
     fn render_item(&self, t: &Toast, removable: bool, (now, today): (i64, i64), look: &Look, words: Words, cx: &mut Context<Self>) -> AnyElement {
@@ -482,6 +495,8 @@ impl NotifView {
                 this.remove(id, cx);
             }));
         let body = toasts::body_lines(&t.body);
+        // (small, on the title's line: the row keeps its height)
+        let snoozed = super::notif_popups::snoozed_until(id, cx).map(|until| self.snoozed_text(until));
         let (alpha, slide, _) = self.leave_state(id, Instant::now());
         h_flex()
             .id(("notif", id as usize))
@@ -511,6 +526,7 @@ impl NotifView {
                             .gap(px(8.))
                             .items_baseline()
                             .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(t.title.clone()))
+                            .when_some(snoozed, |d, label| d.child(div().flex_shrink_0().text_xs().text_color(secondary).child(label)))
                             .child(div().flex_shrink_0().text_xs().text_color(secondary).child(when)),
                     )
                     .when(!body.is_empty(), |d| d.child(div().w_full().line_clamp(3).text_ellipsis().text_xs().text_color(secondary).child(body))),

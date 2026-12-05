@@ -21,8 +21,17 @@
 //! app swapped (same tag and group, which Windows stores as a row with a new `Id`) takes the place of the old one, so the count does
 //! not rise; one that has left Windows' list (taken back by the app, read elsewhere) leaves its card ([`prune`]), and a card with
 //! nothing left goes. The limits ([`QUEUE_CAP`], the user's maximum) count cards.
+//!
+//! SNOOZE: the clock button of a card takes the whole card off the screen and brings its notifications back as a card after
+//! [`snooze_secs`] (1 h; `RENANDOCK_SNOOZE_SECS`, 1..=86400, changes it for tests and proofs), if they are still in Windows' list. It lives
+//! only in this process's memory ([`SnoozeState`]: the ids with their time, plus the notifications themselves, which are the user's
+//! texts and are never logged or saved): closing the dock loses it, and the notifications stay in the bell. What brings them back is
+//! every full read ([`handle`]) and, for a quiet list, one timer that wakes at the next time due ([`arm`]) and asks Windows for the
+//! ids it lists then. The bell's panel shows "snoozed until HH:MM" from [`snoozed_until`].
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use gpui_kit::*;
 use rf_win::toasts::hint::FullRead;
@@ -229,23 +238,210 @@ pub fn clear(cx: &mut App) {
     }
 }
 
-fn enqueue(new: Vec<Toast>, cx: &mut App) {
-    if new.is_empty() {
-        return;
+/// What one read does to the cards, in the order [`handle`] needs it: the new notifications go in first, then the ones that are not
+/// in the list any more (`present`: the ids Windows' list holds now, `None` when the list could not be read) go out. In that order an
+/// app swapping its notification (same tag and group, a new id; the old id is already off the list in the same read) finds the old one
+/// in its card and takes its place: the card keeps its id and its count.
+pub fn apply_read(cards: &mut Vec<Card>, new: Vec<Toast>, present: Option<&HashSet<u32>>, cap: usize) {
+    add(cards, new, cap);
+    if let Some(present) = present {
+        prune(cards, present);
     }
-    init(cx);
-    add(&mut cx.global_mut::<PopupQueue>().items, new, QUEUE_CAP);
 }
 
-/// The notifications that left Windows' list leave their cards (`ids`: what the list holds now).
-fn prune_queue(ids: &[u32], cx: &mut App) {
+/// Whether [`apply_read`] would change anything (the global is touched only then: touching it tells the window, which should hear
+/// only of a real change).
+fn read_changes(cards: &[Card], new: &[Toast], present: Option<&HashSet<u32>>) -> bool {
+    !new.is_empty() || present.is_some_and(|p| is_stale(cards, p))
+}
+
+/// [`apply_read`] on the queue.
+fn update_queue(new: Vec<Toast>, present: Option<&HashSet<u32>>, cx: &mut App) {
+    if !new.is_empty() {
+        init(cx);
+    }
+    if !cx.has_global::<PopupQueue>() || !read_changes(&cx.global::<PopupQueue>().items, &new, present) {
+        return;
+    }
+    apply_read(&mut cx.global_mut::<PopupQueue>().items, new, present, QUEUE_CAP);
+}
+
+// ---------------------------------------------------------------- snooze
+
+/// How long a snoozed card stays away.
+pub const SNOOZE_SECS: i64 = 3600;
+/// Changes the snooze for a test or a proof: whole seconds, 1 to 86400 (anything else is ignored). Read once.
+pub const SNOOZE_ENV: &str = "RENANDOCK_SNOOZE_SECS";
+/// When Windows' list could not be had at the time due, it is asked again after this many seconds.
+const SNOOZE_RETRY_SECS: u64 = 10;
+
+/// The snooze's length from the value of [`SNOOZE_ENV`].
+pub fn snooze_secs_from(value: Option<&str>) -> i64 {
+    value.and_then(|v| v.trim().parse::<i64>().ok()).filter(|n| (1..=86_400).contains(n)).unwrap_or(SNOOZE_SECS)
+}
+
+/// How long a snooze lasts in this process.
+pub fn snooze_secs() -> i64 {
+    static SECS: OnceLock<i64> = OnceLock::new();
+    *SECS.get_or_init(|| snooze_secs_from(std::env::var(SNOOZE_ENV).ok().as_deref()))
+}
+
+/// The snoozed notifications' ids and the Unix second each comes back at. Pure: the clock is passed in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Snoozed {
+    until: Vec<(u32, i64)>,
+}
+
+impl Snoozed {
+    /// Puts `ids` away until `until` (one already snoozed gets the new time).
+    pub fn snooze(&mut self, ids: &[u32], until: i64) {
+        for &id in ids {
+            match self.until.iter_mut().find(|(i, _)| *i == id) {
+                Some(e) => e.1 = until,
+                None => self.until.push((id, until)),
+            }
+        }
+    }
+
+    /// When the notification comes back, if it is snoozed.
+    pub fn until_of(&self, id: u32) -> Option<i64> {
+        self.until.iter().find(|(i, _)| *i == id).map(|(_, u)| *u)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.until.is_empty()
+    }
+
+    /// The earliest time something comes back.
+    pub fn next_due(&self) -> Option<i64> {
+        self.until.iter().map(|(_, u)| *u).min()
+    }
+
+    /// At `now`: forgets the notifications that are not in `present` (they left Windows' list while snoozed) and returns those whose
+    /// time has come (and are still listed), which are no longer snoozed. Each comes back once, in the order of their times.
+    pub fn due(&mut self, now: i64, present: &HashSet<u32>) -> Vec<u32> {
+        self.until.retain(|(id, _)| present.contains(id));
+        let mut back: Vec<(u32, i64)> = self.until.iter().copied().filter(|(_, u)| *u <= now).collect();
+        self.until.retain(|(_, u)| *u > now);
+        back.sort_by_key(|(_, u)| *u);
+        back.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// Forgets everything.
+    pub fn clear(&mut self) {
+        self.until.clear();
+    }
+}
+
+/// What the dock keeps of the snoozed cards, in memory only: the model, the notifications themselves (to draw the card again) and the
+/// number of the last timer set (an older timer that wakes does nothing) and the time it was set for (one timer per time due).
+#[derive(Default)]
+pub struct SnoozeState {
+    model: Snoozed,
+    held: HashMap<u32, Toast>,
+    timer: u64,
+    armed: Option<i64>,
+}
+
+impl Global for SnoozeState {}
+
+impl SnoozeState {
+    fn put_away(&mut self, toasts: Vec<Toast>, until: i64) {
+        let ids: Vec<u32> = toasts.iter().map(|t| t.id).collect();
+        self.model.snooze(&ids, until);
+        for t in toasts {
+            self.held.insert(t.id, t);
+        }
+    }
+
+    /// The notifications that come back at `now`, in order of arrival; the ones that left Windows' list are let go.
+    fn take_back(&mut self, now: i64, present: &HashSet<u32>) -> Vec<Toast> {
+        let ids = self.model.due(now, present);
+        let model = &self.model;
+        self.held.retain(|id, _| model.until_of(*id).is_some() || ids.contains(id));
+        let mut back: Vec<Toast> = ids.iter().filter_map(|id| self.held.remove(id)).collect();
+        back.sort_by_key(|t| (t.created, t.id));
+        back
+    }
+}
+
+/// When the notification comes back, if it is snoozed (for the bell's panel).
+pub fn snoozed_until(id: u32, cx: &App) -> Option<i64> {
+    cx.try_global::<SnoozeState>().and_then(|s| s.model.until_of(id))
+}
+
+/// The clock button of a card: the whole card leaves the screen and its notifications come back after [`snooze_secs`].
+pub fn snooze_card(id: u32, cx: &mut App) {
     if !cx.has_global::<PopupQueue>() {
         return;
     }
-    let present: HashSet<u32> = ids.iter().copied().collect();
-    // (checked first: touching the global tells the window, which should hear only of a real change)
-    if is_stale(&cx.global::<PopupQueue>().items, &present) {
-        prune(&mut cx.global_mut::<PopupQueue>().items, &present);
+    let Some(card) = cx.global::<PopupQueue>().items.iter().find(|c| c.id == id).cloned() else { return };
+    if !cx.has_global::<SnoozeState>() {
+        cx.set_global(SnoozeState::default());
+    }
+    let until = settings::now_unix() + snooze_secs();
+    cx.global_mut::<SnoozeState>().put_away(card.toasts, until);
+    dismiss(id, cx);
+    arm(cx);
+}
+
+/// Sets the one timer that wakes at the next time due (an older one is made void). Nothing runs while nothing is snoozed.
+fn arm(cx: &mut App) {
+    let Some((next, armed)) = cx.try_global::<SnoozeState>().and_then(|s| s.model.next_due().map(|n| (n, s.armed))) else { return };
+    if armed == Some(next) {
+        return;
+    }
+    let wait = u64::try_from(next - settings::now_unix()).unwrap_or(0);
+    schedule(wait, Some(next), cx);
+}
+
+fn schedule(wait_secs: u64, for_time: Option<i64>, cx: &mut App) {
+    let me = {
+        let s = cx.global_mut::<SnoozeState>();
+        s.timer = s.timer.wrapping_add(1);
+        s.armed = for_time;
+        s.timer
+    };
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(Duration::from_secs(wait_secs)).await;
+        // (what is still in Windows' list is asked once, when the time has come)
+        let listed = cx.background_executor().spawn(async { toasts::listener::ids_now() }).await;
+        cx.update(|cx| wake(me, listed, cx));
+    })
+    .detach();
+}
+
+fn wake(me: u64, listed: Option<(toasts::Access, Vec<u32>)>, cx: &mut App) {
+    if cx.try_global::<SnoozeState>().is_none_or(|s| s.timer != me) {
+        return;
+    }
+    cx.global_mut::<SnoozeState>().armed = None;
+    match listed {
+        Some((access, ids)) if access.may_read() => {
+            let present: HashSet<u32> = ids.into_iter().collect();
+            release_due(&present, cx);
+            arm(cx);
+        }
+        // (the list could not be had: nothing is forgotten, it is asked again)
+        _ if cx.global::<SnoozeState>().model.is_empty() => {}
+        _ => schedule(SNOOZE_RETRY_SECS, None, cx),
+    }
+}
+
+/// The snoozed notifications whose time has come and that Windows still lists come back as a card, once, through the same entry as a
+/// new one (they group as usual and the program's rule at this moment decides); the ones that left the list are forgotten.
+fn release_due(present: &HashSet<u32>, cx: &mut App) {
+    if cx.try_global::<SnoozeState>().is_none_or(|s| s.model.is_empty()) {
+        return;
+    }
+    let now = settings::now_unix();
+    let back = cx.global_mut::<SnoozeState>().take_back(now, present);
+    if back.is_empty() {
+        return;
+    }
+    let (own, rules, muted) = cx.try_global::<Settings>().map(|s| (s.dock_own_popups, s.notif_rules.clone(), s.notif_muted_until.clone())).unwrap_or_default();
+    if own {
+        update_queue(popups_for(&rules, &muted, now, back), None, cx);
     }
 }
 
@@ -269,22 +465,20 @@ pub fn handle(read: FullRead, cx: &mut App) {
             super::banner_life::silence_new(&t.app_id, cx);
         }
     }
-    let present = read.access.may_read().then(|| read.ids.clone());
+    let present: Option<HashSet<u32>> = read.access.may_read().then(|| read.ids.iter().copied().collect());
     let shown = popups_for(&rules, &muted, now, read.fresh);
-    if !shown.is_empty() {
-        let now = toasts::now_unix_ms();
-        for t in &shown {
-            // (no text: the id and the delay; `created` has a resolution of one second)
-            if t.created > 0 {
-                log::info!("notif popup: {} ms after created", now - t.created * 1000);
-            }
+    let ms = toasts::now_unix_ms();
+    for t in &shown {
+        // (no text: the delay; `created` has a resolution of one second)
+        if t.created > 0 {
+            log::info!("notif popup: {} ms after created", ms - t.created * 1000);
         }
-        enqueue(shown, cx);
     }
-    // (after the new ones: an app swapping its notification takes the old id off the list in the same read, and the new one has
-    // to find the old in its card to take its place. An unreadable list is empty, not gone: it takes nothing off the screen)
-    if let Some(ids) = present {
-        prune_queue(&ids, cx);
+    // (after the new ones, see `apply_read`. An unreadable list is empty, not gone: it takes nothing off the screen)
+    update_queue(shown, present.as_ref(), cx);
+    if let Some(present) = &present {
+        release_due(present, cx);
+        arm(cx);
     }
 }
 
@@ -491,5 +685,84 @@ mod tests {
         add(&mut cards, vec![first, second], 9);
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].earlier(), 1);
+    }
+
+    #[test]
+    fn the_read_that_swaps_a_notification_keeps_the_card_and_its_count() {
+        // the real order of a read (`apply_read`, as `handle` calls it): the swapped notification (a new id, same tag and group) comes in
+        // first, and the list it came with no longer has the old id
+        let mut cards = Vec::new();
+        apply_read(&mut cards, vec![tagged(1, "Ana", "um", "c1", "g1")], Some(&present(&[1])), 20);
+        let (card_id, rev) = (cards[0].id, cards[0].rev);
+        apply_read(&mut cards, vec![tagged(2, "Ana", "um (editado)", "c1", "g1")], Some(&present(&[2])), 20);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].id, card_id, "the same card, not one that went and was born again");
+        assert_eq!(ids(&cards), [[2]]);
+        assert_eq!(cards[0].earlier(), 0, "no counter");
+        assert_eq!(cards[0].newest().body, "um (editado)");
+        assert_ne!(cards[0].rev, rev, "its time starts again");
+        // an unreadable list takes nothing off
+        apply_read(&mut cards, vec![], None, 20);
+        assert_eq!(ids(&cards), [[2]]);
+        assert!(!read_changes(&cards, &[], Some(&present(&[2]))));
+        assert!(read_changes(&cards, &[], Some(&present(&[]))));
+    }
+
+    #[test]
+    fn the_snooze_lasts_an_hour_unless_the_env_gives_whole_seconds_up_to_a_day() {
+        assert_eq!(snooze_secs_from(None), 3600);
+        assert_eq!(snooze_secs_from(Some("8")), 8);
+        assert_eq!(snooze_secs_from(Some(" 86400 ")), 86_400);
+        for bad in ["0", "-5", "86401", "abc", "", "1.5"] {
+            assert_eq!(snooze_secs_from(Some(bad)), 3600, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_snoozed_notification_comes_back_once_when_its_time_comes_if_windows_still_lists_it() {
+        let mut s = Snoozed::default();
+        assert!(s.is_empty() && s.next_due().is_none());
+        s.snooze(&[1, 2], 1_000);
+        s.snooze(&[3], 900);
+        assert_eq!((s.until_of(1), s.until_of(9)), (Some(1_000), None));
+        assert_eq!(s.next_due(), Some(900));
+        assert!(s.due(899, &present(&[1, 2, 3])).is_empty(), "not yet");
+        assert_eq!(s.due(1_000, &present(&[1, 2, 3])), [3, 1, 2], "in the order of their times");
+        assert!(s.is_empty());
+        assert!(s.due(5_000, &present(&[1, 2, 3])).is_empty(), "once");
+    }
+
+    #[test]
+    fn a_snoozed_notification_that_left_windows_list_is_forgotten_not_brought_back() {
+        let mut s = Snoozed::default();
+        s.snooze(&[1, 2], 1_000);
+        assert!(s.due(500, &present(&[2])).is_empty());
+        assert_eq!((s.until_of(1), s.until_of(2)), (None, Some(1_000)), "1 left while snoozed: forgotten at once");
+        assert_eq!(s.due(1_000, &present(&[2])), [2]);
+        // snoozing again moves the time
+        s.snooze(&[7], 100);
+        s.snooze(&[7], 200);
+        assert_eq!(s.until_of(7), Some(200));
+        s.clear();
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn the_snoozed_card_returns_as_a_card_with_its_notifications_in_order_of_arrival() {
+        let mut st = SnoozeState::default();
+        let mut a = titled(1, "A!A", "Ana");
+        a.created = 10;
+        let mut b = titled(2, "A!A", "Ana");
+        b.created = 20;
+        let mut gone = titled(3, "A!A", "Bia");
+        gone.created = 30;
+        st.put_away(vec![b, a, gone], 1_000);
+        assert!(st.take_back(999, &present(&[1, 2, 3])).is_empty());
+        let back = st.take_back(1_000, &present(&[1, 2]));
+        assert_eq!(back.iter().map(|t| t.id).collect::<Vec<_>>(), [1, 2], "3 left the list meanwhile");
+        assert!(st.held.is_empty() && st.model.is_empty(), "nothing is kept after it came back");
+        let mut cards = Vec::new();
+        add(&mut cards, back, 20);
+        assert_eq!(ids(&cards), [[1, 2]], "they group as usual: one card, +1");
     }
 }
