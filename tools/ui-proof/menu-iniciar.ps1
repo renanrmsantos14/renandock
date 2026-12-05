@@ -84,7 +84,8 @@ try {
   }
   "semeados em Mais usados: $($apps.Count)"
 } catch { "Get-StartApps falhou: $_ (Mais usados fica como o painel o montar sozinho)" }
-($use | ConvertTo-Json -Depth 5) | Set-Content -Encoding UTF8 "$env:RENANDOCK_CONFIG_DIR\quicksearch.json"
+# (sem BOM: o Set-Content -Encoding UTF8 do PowerShell 5 põe um, e o leitor de JSON do app recusa o arquivo inteiro)
+[IO.File]::WriteAllText("$env:RENANDOCK_CONFIG_DIR\quicksearch.json", ($use | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding $false))
 
 # Recentes: arquivos de verdade e atalhos na pasta Recent do usuário (é de lá que o painel lê)
 $demo = 'D:\recent-demo'; New-Item -ItemType Directory -Force $demo | Out-Null
