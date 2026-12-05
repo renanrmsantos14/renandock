@@ -289,6 +289,21 @@ if ($r) {
   "voltou $([int]((Get-Date) - $t0).TotalSeconds) s depois do clique (adiamento de 8 s): $($null -ne $back)"
   Start-Sleep -Milliseconds 800
   Shot 'adiado-voltou'
+  # no sino, a adiada aparece como "adiada até HH:MM": adia de novo o cartão que voltou e abre o painel pelo sino do dock (o último
+  # ícone da ilha da direita; a posição é a da tela de 1024x768 do runner). Se o clique errar, o print mostra e nada mais depende dele.
+  $r2 = [W]::Rects($d.Id) | Where-Object { $base -notcontains ($_ -join ',') } | Select-Object -First 1
+  if ($r2) {
+    [W]::SetCursorPos([int](($r2[0] + $r2[2]) / 2), [int](($r2[1] + $r2[3]) / 2)) | Out-Null
+    Start-Sleep -Milliseconds 1200
+    [W]::Click($r2[2] - 14 - 2 * (18 + 4) - 9, $r2[1] + 12 + 9)
+    Start-Sleep -Milliseconds 600
+    [W]::Click(993, 694)
+    Start-Sleep -Milliseconds 1500
+    Shot 'sino-adiada'
+    [W]::Click(993, 694)
+    Start-Sleep -Milliseconds 800
+    "sino aberto e fechado, janelas: $(Windows $d)"
+  }
 }
 [W]::SetCursorPos(5, 5) | Out-Null
 Remove-Item Env:RENANDOCK_SNOOZE_SECS
