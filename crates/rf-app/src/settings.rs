@@ -1309,8 +1309,8 @@ pub struct Settings {
     /// While a window is maximised on the dock's monitor the middle island drops to the side islands' height, the band it reserves
     /// shrinks with it, and it grows back when the pointer comes near (on; the dock itself is opt-in). Off: the dock of before.
     pub dock_thin_when_maximized: bool,
-    /// The Start panel shows "Önerilenler" (the documents opened most recently) under the pinned apps (on). Off: the section is not
-    /// drawn and the pinned grid takes its room.
+    /// The Start panel shows "Önerilenler" (the documents opened most recently) under the quick folders (on). Off: the section is not
+    /// drawn.
     pub dock_start_recommended: bool,
     /// The Start panel grows out of the left island: the island's glass widens upwards into the panel and shrinks back into the island
     /// when it closes (`dock/grow_host.rs`). On by default; off: the panel opens above the island as a window of its own, as it always did.

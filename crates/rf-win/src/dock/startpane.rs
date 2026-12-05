@@ -46,8 +46,6 @@ pub enum Act {
     Admin,
     /// Show the program or the file in its folder.
     Location,
-    PinStart,
-    UnpinStart,
     /// Add the app to the dock's own pins.
     PinDock,
     /// Windows' page of installed apps, where it is removed.
@@ -63,8 +61,6 @@ pub enum Act {
 pub struct Facts {
     /// An app: the shell names a program for it (a classic app; a packaged app has none to show).
     pub has_program: bool,
-    /// An app: it is among the panel's pinned apps.
-    pub pinned_start: bool,
 }
 
 /// The actions of a result, top to bottom.
@@ -75,7 +71,6 @@ pub fn actions(kind: Kind, f: Facts) -> Vec<Act> {
             if f.has_program {
                 v.push(Act::Location);
             }
-            v.push(if f.pinned_start { Act::UnpinStart } else { Act::PinStart });
             v.push(Act::PinDock);
             v.push(Act::Uninstall);
             v
@@ -107,15 +102,10 @@ pub fn enter_act(ctrl: bool, shift: bool) -> Act {
     }
 }
 
-/// Whether an action is drawn apart from the ones before it (a thin line over it): the first that changes something lasting, and
-/// removal.
+/// Whether an action is drawn apart from the ones before it (a thin line over it): the one that changes something lasting (the
+/// dock's pins), and removal.
 pub fn starts_group(actions: &[Act], ix: usize) -> bool {
-    let lasting = |a: Act| matches!(a, Act::PinStart | Act::UnpinStart | Act::PinDock);
-    match actions.get(ix) {
-        Some(Act::Uninstall) => true,
-        Some(a) if lasting(*a) => ix > 0 && !lasting(actions[ix - 1]),
-        _ => false,
-    }
+    matches!(actions.get(ix), Some(Act::PinDock | Act::Uninstall)) && ix > 0
 }
 
 /// Whether a file with this extension (lower case, no dot) is a program: something that is started.
@@ -159,7 +149,7 @@ mod tests {
     #[test]
     fn opening_is_always_first_and_every_kind_has_it() {
         for kind in [Kind::App, Kind::Program, Kind::File, Kind::Folder, Kind::Link, Kind::Web, Kind::Setting, Kind::StartMain] {
-            for f in [Facts::default(), Facts { has_program: true, pinned_start: true }] {
+            for f in [Facts::default(), Facts { has_program: true }] {
                 let a = actions(kind, f);
                 assert_eq!(a[0], Act::Open, "{kind:?}");
                 let unique: std::collections::HashSet<Act> = a.iter().copied().collect();
@@ -169,16 +159,16 @@ mod tests {
     }
 
     #[test]
-    fn an_app_offers_its_folder_only_when_it_has_a_program_and_pins_by_what_it_is_now() {
-        let classic = actions(Kind::App, Facts { has_program: true, pinned_start: false });
-        assert_eq!(classic, [Act::Open, Act::Admin, Act::Location, Act::PinStart, Act::PinDock, Act::Uninstall]);
-        let packaged = actions(Kind::App, Facts { has_program: false, pinned_start: true });
-        assert_eq!(packaged, [Act::Open, Act::Admin, Act::UnpinStart, Act::PinDock, Act::Uninstall]);
+    fn an_app_offers_its_folder_only_when_it_has_a_program() {
+        let classic = actions(Kind::App, Facts { has_program: true });
+        assert_eq!(classic, [Act::Open, Act::Admin, Act::Location, Act::PinDock, Act::Uninstall]);
+        let packaged = actions(Kind::App, Facts { has_program: false });
+        assert_eq!(packaged, [Act::Open, Act::Admin, Act::PinDock, Act::Uninstall]);
         // removal is last, and apart
         assert_eq!(*classic.last().unwrap(), Act::Uninstall);
         assert!(starts_group(&classic, classic.len() - 1));
-        // the pins begin a group; the second pin row does not begin another
-        assert!(starts_group(&classic, 3) && !starts_group(&classic, 4));
+        // the dock's pin begins a group
+        assert!(starts_group(&classic, 3));
         assert!(!starts_group(&classic, 0) && !starts_group(&classic, 1) && !starts_group(&classic, 2));
     }
 

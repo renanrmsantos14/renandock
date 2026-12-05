@@ -441,9 +441,9 @@ impl StartView {
                         // a press that moves is a real file drag (a file only: an app among the recommended has nothing to drop)
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.listener(move |this, ev: &MouseDownEvent, _, _| {
                                 if let Some(Source::File(path)) = this.recs.get(j).map(|e| e.pick.source.clone()) {
-                                    this.drag_press(drag::Picked::Rec { path }, ev.position, None, cx);
+                                    this.drag_press(path, ev.position);
                                 }
                             }),
                         ),

@@ -6,8 +6,7 @@
 //!   stands in the island's row at the bottom of the glass, exactly where the island's own field is, and the top holds a header with the
 //!   account, the gear and the four power buttons instead: `start_row.rs`, `grow_head.rs`.)
 //! * The home, one page, always the same: SECTIONS stacked under the field in the order of the screen (`start_home.rs::render_sections`:
-//!   the strip of the most used apps, the quick folders, "Önerilenler", the documents opened most recently; the strips are slots the
-//!   next tasks fill). There is no list of all apps and no pinned grid: every app is reached through the search.
+//!   the strip of the most used apps, the quick folders, "Önerilenler", the documents opened most recently). There is no list of all apps and no pinned grid: every app is reached through the search.
 //! * With a query: the result list of the quick search (`quick_search::search_local`, and the files the running renandock answers
 //!   over a pipe: `search_pipe`). Local rows appear within a frame of the keystroke; the files arrive after them without moving the row
 //!   the user is on (`search.rs`).
@@ -45,7 +44,6 @@ use rf_win::dock::startapps;
 use rf_win::dock::startkeys::{self, FieldAt};
 use rf_win::dock::startlist::{self, Move};
 use rf_win::dock::startpage::{self as page, Spot};
-use rf_win::dock::startpins::{self, Loaded, PinFile, Plan};
 
 use super::backdrop::IslandGlass;
 use super::icons::{self, IconCache};
@@ -60,9 +58,6 @@ use crate::theme::{self, Palette as ThemePalette};
 
 const PAD: f32 = page::SIDE_PAD;
 const BOTTOM_H: f32 = page::FOOTER_H;
-/// A pinned tile's width: the old grid's six tiles share the width inside the side padding (dead with the grid: task 5).
-#[allow(dead_code)] // removido na tarefa 5
-const CELL_W: f32 = (page::PANEL_W - 2.0 * page::SIDE_PAD) / grid::COLS as f32;
 /// Where the list of results begins, from the panel's top.
 const RESULTS_TOP: f32 = page::TOP_PAD + page::SEARCH_H + page::SECTION_GAP;
 /// A start, a sign-out or a lock is waited for this long before the panel closes without knowing how it went; an answer that comes
@@ -95,8 +90,6 @@ struct AppMenu {
     at: Point<Pixels>,
     /// The program the app starts, once the shell has said (the item is shown only when there is one).
     location: Option<PathBuf>,
-    /// The menu of an app in the open folder (it can be taken out of it).
-    in_folder: bool,
 }
 
 /// The rows of the app menu, top to bottom.
@@ -118,16 +111,11 @@ fn acts(shown: bool, closing: bool, now: Instant, quiet_until: Instant) -> bool 
 enum AppMenuItem {
     Admin,
     Location,
-    /// Out of the folder it is in (issue 88).
-    OutOfFolder,
 }
 
 impl AppMenu {
     fn items(&self) -> Vec<AppMenuItem> {
         let mut v = Vec::new();
-        if self.in_folder {
-            v.push(AppMenuItem::OutOfFolder);
-        }
         v.push(AppMenuItem::Admin);
         if self.location.is_some() {
             v.push(AppMenuItem::Location);
@@ -155,18 +143,8 @@ pub struct StartView {
     quiet_until: Instant,
 
     // the data
-    /// The old pinned grid's data: no longer read (the grid is gone; task 5 removes it with `start_drag.rs` and `start_folder.rs`).
     apps: Arc<Vec<AppEntry>>,
     loading: bool,
-    pins: PinFile,
-    pins_loaded: bool,
-    /// The tiles of the pinned grid: the app each shows (a folder's first app), whether it is a folder (issue 88) and the positions of
-    /// its pins in the pin file.
-    pin_cells: Vec<usize>,
-    pin_folders: Vec<Option<folder::PinFolder>>,
-    pin_places: Vec<Vec<usize>>,
-    /// The folder that is open over the grid.
-    folder: Option<folder::OpenFolder>,
     user: String,
     /// The account picture (None: the initial is drawn), the size it was last asked for in device px, and whether a read is running.
     avatar: Option<Arc<RenderImage>>,
@@ -196,9 +174,6 @@ pub struct StartView {
     best_is_file: bool,
     /// The keyboard cursor on the home: a thing of one of its sections, or a button of the bottom row (the header in the grown panel).
     spot: Option<Spot>,
-    /// The old grid's page and measures (inert: see `apps`).
-    grid_page: usize,
-    layout: grid::GridLayout,
     results_scroll: ScrollHandle,
     reveal_results: bool,
     app_menu: Option<AppMenu>,
@@ -241,7 +216,7 @@ pub struct StartView {
     icon_scale: f32,
     _subs: Vec<Subscription>,
 
-    /// Drag and drop: a press that may become a drag, the drag itself (`start_drag.rs`).
+    /// Drag of a recent file out of the panel: a press that may become a drag, the system's drag itself (`start_drag.rs`).
     drag: drag::DragState,
 
     /// The detail pane (`start_pane.rs`): what is known about the selected result, the reading that is under way, and the row the
@@ -254,157 +229,18 @@ pub struct StartView {
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// The old pinned grid's measures, kept only so that `start_drag.rs` and `start_folder.rs` (the grid's drag and folders) still compile
-/// until task 5 deletes them with the pin file's code. Nothing draws the grid any more, so none of this runs.
-#[allow(dead_code)] // removido na tarefa 5
-mod grid {
-    pub const COLS: usize = 6;
-    pub const TILE_H: f32 = 94.0;
-    pub const TILE_ICON: f32 = 36.0;
-
-    /// What the grid's last frame measured (no frame draws it any more: always the default).
-    #[derive(Clone, Copy, Default)]
-    pub struct GridLayout {
-        pub per_page: usize,
-        pub rows: usize,
-    }
-
-    pub fn page_range(page: usize, per_page: usize, pins: usize) -> std::ops::Range<usize> {
-        let from = (page * per_page).min(pins);
-        from..(from + per_page).min(pins)
-    }
-}
-
 // The home, drawn (a child module: it draws this view's own state).
 #[path = "start_home.rs"]
 mod home;
 // The account, the gear and the power buttons, in the panel's own bottom row or in the header (while the island has grown into it).
 #[path = "start_row.rs"]
 mod row;
-// Dragging: pinned apps reordered, an app onto the dock, an app or a recommended file out of the panel as a file.
+// Dragging: a recent file out of the panel as a file.
 #[path = "start_drag.rs"]
 mod drag;
 // The detail pane beside the result list: the selected result's facts, actions and jump list.
 #[path = "start_pane.rs"]
 mod detail;
-// Folders of the pinned grid: their tiles, the open folder, grouping and taking out.
-#[path = "start_folder.rs"]
-mod folder;
-
-static WRITER: startpins::OrderedWriter = startpins::OrderedWriter::new();
-
-fn pins_path() -> Option<PathBuf> {
-    crate::settings::app_dir().map(|d| d.join(startpins::FILE))
-}
-
-/// Reads the pin file; the first time (no file, or one that was never seeded) the taskbar's pins are copied in. `None`: nothing can
-/// be decided now (the app list is not known yet, the taskbar's pins could not be read in time, or the file cannot be read and could
-/// not be set aside), so nothing is written and the next opening asks again. A file that exists and cannot be read is moved aside,
-/// never written over. Blocks (disk, the shell): a worker thread.
-fn load_or_seed_pins(apps: &[AppEntry]) -> Option<PinFile> {
-    let path = pins_path();
-    let loaded = path.as_ref().map_or(Loaded::Absent, |p| startpins::load_checked(p));
-    match startpins::plan(loaded, !apps.is_empty()) {
-        Plan::Use(f) => Some(f),
-        Plan::Wait => None,
-        Plan::Seed { base, set_aside } => {
-            if set_aside && let Some(p) = &path {
-                match startpins::set_aside(p) {
-                    Ok(to) => log::warn!("start pins: {} could not be read, kept as {}", p.display(), to.display()),
-                    Err(e) => {
-                        log::warn!("start pins: {} could not be read nor set aside ({e}); left alone", p.display());
-                        return None;
-                    }
-                }
-            }
-            let taskbar = rf_win::dock::pins::read_pins_checked();
-            let f = startpins::seeded_file(base, taskbar.as_deref(), apps)?;
-            save_pins(f.clone());
-            Some(f)
-        }
-    }
-}
-
-/// Writes the pin file on a thread of its own, in the order the snapshots were taken (a stale one is dropped).
-fn save_pins(file: PinFile) {
-    let Some(path) = pins_path() else { return };
-    let ticket = WRITER.ticket();
-    std::thread::spawn(move || {
-        if let Err(e) = WRITER.write(ticket, &path, &file) {
-            log::warn!("start pins: cannot save {}: {e}", path.display());
-        }
-    });
-}
-
-/// Whether an app of the dock is pinned in this Start, for the dock's menu of the app (issue 174: "When I pin it from the
-/// application icon in the middle dock, it does not appear" in Start). `None`: no row is offered (Windows' own Start is in use, the
-/// app is not in "All apps", or "All apps" has not been read yet: it is read now, for the next menu). Quick: the pin file and the
-/// list already read; never the shell's listing on the UI thread.
-pub fn dock_pin_state(app: &rf_win::dock::DockApp, cx: &App) -> Option<bool> {
-    if !cx.global::<Settings>().dock_own_start {
-        return None;
-    }
-    if let Some(view) = super::panel::view(cx).filter(|v| v.read(cx).pins_loaded) {
-        let s = view.read(cx);
-        let i = startpins::app_for_dock(app, &s.apps)?;
-        return Some(s.pins.is_pinned(&s.apps[i].id));
-    }
-    let Some(apps) = quick_search::apps_if_read() else {
-        std::thread::spawn(|| {
-            let _ = quick_search::apps();
-        });
-        return None;
-    };
-    let i = startpins::app_for_dock(app, &apps)?;
-    let pinned = match pins_path().map(|p| startpins::load_checked(&p)) {
-        Some(Loaded::Found(f)) => f.is_pinned(&apps[i].id),
-        _ => false,
-    };
-    Some(pinned)
-}
-
-/// Pins (or unpins) an app of the dock in this Start: in the open view's list when it has read its pins, else in the file, which
-/// the view reads when it opens.
-pub fn pin_dock_app(app: rf_win::dock::DockApp, pin: bool, cx: &mut App) {
-    if let Some(view) = super::panel::view(cx).filter(|v| v.read(cx).pins_loaded) {
-        view.update(cx, |s, cx| {
-            let Some(i) = startpins::app_for_dock(&app, &s.apps) else { return };
-            let entry = s.apps[i].clone();
-            if !set_pin(&mut s.pins, &entry, pin) {
-                return;
-            }
-            s.rebuild_pin_cells();
-            save_pins(s.pins.clone());
-            cx.notify();
-        });
-        return;
-    }
-    std::thread::spawn(move || {
-        let apps = quick_search::apps();
-        let Some(i) = startpins::app_for_dock(&app, &apps) else {
-            log::info!("start pins: the dock's app is not in All apps, so it cannot be pinned in Start");
-            return;
-        };
-        let Some(mut pins) = load_or_seed_pins(&apps) else { return };
-        if set_pin(&mut pins, &apps[i], pin) {
-            save_pins(pins);
-        }
-    });
-}
-
-/// True when the list changed.
-fn set_pin(pins: &mut PinFile, app: &AppEntry, pin: bool) -> bool {
-    if pin {
-        pins.pin(app)
-    } else if pins.unpin(&app.id) {
-        // (a folder left with one app is no folder)
-        rf_win::dock::startdrag::tidy_folders(&mut pins.pins);
-        true
-    } else {
-        false
-    }
-}
-
 impl StartView {
     pub fn new(island: Rc<RefCell<IslandGlass>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder_for(FieldAt::Top)));
@@ -425,12 +261,6 @@ impl StartView {
             quiet_until: Instant::now(),
             apps: Arc::new(Vec::new()),
             loading: false,
-            pins: PinFile::default(),
-            pins_loaded: false,
-            pin_cells: Vec::new(),
-            pin_folders: Vec::new(),
-            pin_places: Vec::new(),
-            folder: None,
             user: String::new(),
             avatar: None,
             avatar_px: 0,
@@ -448,8 +278,6 @@ impl StartView {
             query: String::new(),
             best_is_file: false,
             spot: None,
-            grid_page: 0,
-            layout: grid::GridLayout::default(),
             results_scroll: ScrollHandle::new(),
             reveal_results: false,
             app_menu: None,
@@ -508,9 +336,8 @@ impl StartView {
         self._grace = None;
         // (the panel always opens on its home, with the keyboard nowhere in particular)
         self.spot = None;
-        self.grid_page = 0;
         self.pending = None;
-        self.reset_drag(cx);
+        self.reset_drag();
         self.reset_query(window, cx);
         // what was opened since this dock started is in the file now
         quick_search::reload_usage();
@@ -596,7 +423,6 @@ impl StartView {
         self.pending = None;
         self.files_req = 0;
         self.app_menu = None;
-        self.folder = None;
         self.sys_menu = false;
         self.power = PowerMenu::Closed;
         cx.notify();
@@ -690,26 +516,6 @@ impl StartView {
             });
         })
         .detach();
-    }
-
-    #[allow(dead_code)] // removido na tarefa 5 (the pinned grid's tiles; only the dock's "Fixar em Início" still reaches the pin file)
-    fn rebuild_pin_cells(&mut self) {
-        // (`resolve` and `shown_in` choose the same pins in the same order: a shown pin's file position and its app go together)
-        let shown = rf_win::dock::startdrag::shown_in(&self.pins, &self.apps);
-        let app_of: std::collections::HashMap<usize, usize> = shown.iter().copied().zip(self.pins.resolve(&self.apps).into_iter().map(|(i, _)| i)).collect();
-        self.pin_places = rf_win::dock::startdrag::tiles(&self.pins.pins, &shown);
-        self.pin_cells.clear();
-        self.pin_folders.clear();
-        for tile in &self.pin_places {
-            let apps: Vec<usize> = tile.iter().filter_map(|p| app_of.get(p).copied()).collect();
-            self.pin_cells.push(apps.first().copied().unwrap_or(0));
-            let name = self.pins.pins.get(tile[0]).and_then(|p| p.folder.clone());
-            self.pin_folders.push(name.filter(|_| apps.len() > 1).map(|name| folder::PinFolder { name, apps }));
-        }
-        // (an open folder that is no folder any more, or another one now, closes)
-        if self.folder.as_ref().is_some_and(|f| self.pin_folders.get(f.tile).and_then(Option::as_ref).is_none_or(|g| g.name != f.name)) {
-            self.folder = None;
-        }
     }
 
     // ------------------------------------------------------------------ the search
@@ -970,24 +776,6 @@ impl StartView {
         });
     }
 
-    /// The detail pane's "Başlat'a sabitle" (`start_pane.rs`). The pinned grid is gone and its pins are no longer read (`pins_loaded`
-    /// stays false), so this does nothing until task 5 takes the action out of the pane.
-    fn toggle_pin(&mut self, app: &AppEntry, cx: &mut Context<Self>) {
-        // (before the file has been read, a write would replace a list that is still to be loaded)
-        if !self.live() || !self.pins_loaded {
-            return;
-        }
-        if self.pins.unpin(&app.id) {
-            // (a folder left with one app is no folder)
-            rf_win::dock::startdrag::tidy_folders(&mut self.pins.pins);
-        } else {
-            self.pins.pin(app);
-        }
-        self.rebuild_pin_cells();
-        save_pins(self.pins.clone());
-        cx.notify();
-    }
-
     /// The Start button's own menu, in the open panel (a right click on the logo; `panel::start_system_menu_on`).
     pub fn open_sys_menu(&mut self, cx: &mut Context<Self>) {
         if !self.live() {
@@ -1043,15 +831,6 @@ impl StartView {
     }
 
     fn open_menu(&mut self, app: AppEntry, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.open_menu_with(app, at, false, cx);
-    }
-
-    /// The menu of an app in the open folder: it has "Klasörden çıkar".
-    fn open_menu_in_folder(&mut self, app: AppEntry, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.open_menu_with(app, at, true, cx);
-    }
-
-    fn open_menu_with(&mut self, app: AppEntry, at: Point<Pixels>, in_folder: bool, cx: &mut Context<Self>) {
         if !self.live() {
             return;
         }
@@ -1060,7 +839,7 @@ impl StartView {
         self.app_hi = 0;
         let id = app.id.clone();
         let a = app.clone();
-        self.app_menu = Some(AppMenu { app, at, location: None, in_folder });
+        self.app_menu = Some(AppMenu { app, at, location: None });
         cx.spawn(async move |this, cx| {
             let loc = cx.background_executor().spawn(async move { startapps::location(&a) }).await;
             let _ = this.update(cx, |me, cx| {
@@ -1087,7 +866,6 @@ impl StartView {
         // nothing happens").
         match item {
             AppMenuItem::Admin => self.launch_app_as_admin(m.app, cx),
-            AppMenuItem::OutOfFolder => self.take_out_of_folder(&m.app, cx),
             AppMenuItem::Location => {
                 if let Some(p) = m.location {
                     self.show_app_location(p, cx);
@@ -1427,22 +1205,6 @@ impl StartView {
             }
             return;
         }
-        // an open folder: Escape closes it; its name field takes the keys while it has them; any other key closes it and does its work
-        if let Some(f) = &self.folder {
-            let naming = f.input.as_ref().is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window));
-            if key == "escape" {
-                cx.stop_propagation();
-                self.close_folder(cx);
-                if naming {
-                    self.focus_field(window, cx);
-                }
-                return;
-            }
-            if naming {
-                return;
-            }
-            self.close_folder(cx);
-        }
         // the detail pane's keys, while results are shown (Tab into it, its rows, Ctrl+Shift+Enter)
         if !self.query.trim().is_empty() && !self.entries.is_empty() && self.pane_key(key, m, !footer, cx) {
             cx.stop_propagation();
@@ -1635,10 +1397,7 @@ impl Render for StartView {
         let wash = grown.map(|g| div().absolute().left(px(g.wash[0])).top(px(g.wash[1])).w(px(g.wash[2])).h(px(g.wash[3])).rounded(px(g.wash_radius)).bg(fill.opacity(g.wash_alpha)));
         // the panel's own part of the window: all of it, or, while the island's glass has grown into it, what is above the island's row
         let extra = grown.map_or(0.0, |g| g.extra_bottom);
-        self.ensure_folder_field(window, cx);
         let overlays = self.render_overlays(pal, window, cx);
-        // an app held for a drag follows the pointer, over everything
-        let ghost = self.render_ghost(pal, cx);
         let drag_listeners = self.drag_listeners(cx);
 
         div()
@@ -1658,7 +1417,6 @@ impl Render for StartView {
             .children(row_field)
             .child(div().absolute().inset_0().children(overlays))
             .child(drag_listeners)
-            .children(ghost)
             .into_any_element()
     }
 }
@@ -1895,9 +1653,6 @@ impl StartView {
         let dismiss = dismiss_listener;
         let backdrop = backdrop_of;
 
-        // ---- the open folder (under the app menu, which an app in it opens)
-        out.extend(self.render_folder(pal, view_w, view_h, cx));
-
         // ---- the app menu
         if let Some(m) = &self.app_menu {
             let items = m.items();
@@ -1923,7 +1678,6 @@ impl StartView {
                 let (icon, label) = match it {
                     AppMenuItem::Admin => (L::ShieldCheck, t!("Yönetici olarak çalıştır")),
                     AppMenuItem::Location => (L::FolderOpen, t!("Dosya konumunu aç")),
-                    AppMenuItem::OutOfFolder => (L::LogOut, t!("Klasörden çıkar")),
                 };
                 col = col.child(item(("m", i), icon, label, i == hi).on_click(cx.listener(move |this, _, _, cx| this.app_menu_do(it, cx))));
             }
@@ -2092,7 +1846,7 @@ fn power_icon(a: PowerAction) -> L {
 #[cfg(test)]
 mod tests {
     // (not `super::*`: gpui's own `test` attribute would come with it)
-    use super::{AppMenu, AppMenuItem, AUTO_START_EVERY, CELL_W, FieldAt, PAD, PANEL_H, PANEL_W, PowerAction, QUIET, acts, auto_start_due, pins_path, placeholder_for, power_icon, power_label, startpins};
+    use super::{AppMenu, AppMenuItem, AUTO_START_EVERY, FieldAt, PAD, PANEL_H, PANEL_W, PowerAction, QUIET, acts, auto_start_due, placeholder_for, power_icon, power_label};
     use crate::t;
     use std::time::{Duration, Instant};
 
@@ -2107,7 +1861,7 @@ mod tests {
     }
 
     fn menu(location: Option<&str>) -> AppMenu {
-        AppMenu { app: rf_win::apps::App { name: "Paint".into(), id: "p!App".into() }, at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)), location: location.map(Into::into), in_folder: false }
+        AppMenu { app: rf_win::apps::App { name: "Paint".into(), id: "p!App".into() }, at: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)), location: location.map(Into::into) }
     }
 
     /// The field in the island's row shows the word the island's own field shows (a long sentence was cut mid-word in the 220 unit pill:
@@ -2126,9 +1880,6 @@ mod tests {
     fn the_app_menu_offers_the_folder_only_when_the_shell_found_a_program() {
         assert_eq!(menu(None).items(), [AppMenuItem::Admin]);
         assert_eq!(menu(Some(r"C:\Windows\mspaint.exe")).items(), [AppMenuItem::Admin, AppMenuItem::Location]);
-        let mut m = menu(None);
-        m.in_folder = true;
-        assert_eq!(m.items(), [AppMenuItem::OutOfFolder, AppMenuItem::Admin], "an app in a folder can be taken out");
     }
 
     #[test]
@@ -2155,16 +1906,8 @@ mod tests {
     }
 
     #[test]
-    fn the_pin_file_lives_in_the_config_folder() {
-        let p = pins_path().unwrap();
-        assert_eq!(p.file_name().unwrap(), startpins::FILE);
-    }
-
-    #[test]
     fn the_panels_size_is_the_design_size() {
         assert_eq!((PANEL_W, PANEL_H), (642.0, 720.0));
-        // the grid is six cells wide inside the padding
-        assert!((CELL_W * 6.0 + 2.0 * PAD - PANEL_W).abs() < 0.001);
         assert_eq!(PAD, 28.0);
     }
 }

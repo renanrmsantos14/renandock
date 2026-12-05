@@ -1471,12 +1471,6 @@
   "en": "Home"
  },
  {
-  "id": "443199d7",
-  "key": "Sabitlenenler",
-  "tr": "Sabitlenenler",
-  "en": "Pinned"
- },
- {
   "id": "1d82c134",
   "key": "Bulut ve Linux",
   "tr": "Bulut ve Linux",
@@ -6530,12 +6524,6 @@
   "en": "Loading apps…"
  },
  {
-  "id": "b49252e9",
-  "key": "Tüm uygulamalar",
-  "tr": "Tüm uygulamalar",
-  "en": "All apps"
- },
- {
   "id": "4ddcfe26",
   "key": "Dosyaları aramak için RenanDock'ı arka planda başlat",
   "tr": "Dosyaları aramak için RenanDock'ı arka planda başlat",
@@ -6552,18 +6540,6 @@
   "key": "Esc: temizle",
   "tr": "Esc: temizle",
   "en": "Esc: clear"
- },
- {
-  "id": "93265ca4",
-  "key": "Sabitlemeyi kaldır",
-  "tr": "Sabitlemeyi kaldır",
-  "en": "Unpin"
- },
- {
-  "id": "7e56aaf5",
-  "key": "Başlat'a sabitle",
-  "tr": "Başlat'a sabitle",
-  "en": "Pin to Start"
  },
  {
   "id": "548f25f8",
@@ -6720,12 +6696,6 @@
   "key": "Dock'taki ağ ve ses simgeleri Windows'un hızlı ayarları yerine RenanDock'ın panelini açar: ses, ağ, Bluetooth, şimdi çalan, parlaklık. Kapalıyken Windows'un hızlı ayarları açılır.",
   "tr": "Dock'taki ağ ve ses simgeleri Windows'un hızlı ayarları yerine RenanDock'ın panelini açar: ses, ağ, Bluetooth, şimdi çalan, parlaklık. Kapalıyken Windows'un hızlı ayarları açılır.",
   "en": "The dock's network and volume symbols open the RenanDock panel instead of Windows' quick settings: sound, network, Bluetooth, now playing, brightness. When off, Windows' quick settings open."
- },
- {
-  "id": "a839a55a",
-  "key": "Henüz sabitlenmiş uygulama yok. Bir uygulamaya sağ tıklayıp (ya da Menü tuşuna basıp) “Başlat'a sabitle”yi seçin.",
-  "tr": "Henüz sabitlenmiş uygulama yok. Bir uygulamaya sağ tıklayıp (ya da Menü tuşuna basıp) “Başlat'a sabitle”yi seçin.",
-  "en": "No pinned apps yet. Right click an app (or press the Menu key) and choose “Pin to Start”."
  },
  {
   "id": "501934cb",
@@ -8666,12 +8636,6 @@
   "en": "Recommended"
  },
  {
-  "id": "26b3001c",
-  "key": "Tümü",
-  "tr": "Tümü",
-  "en": "All"
- },
- {
   "id": "a7601963",
   "key": "Az önce",
   "tr": "Az önce",
@@ -9840,12 +9804,6 @@
   "key": "Yol kopyalandı",
   "tr": "Yol kopyalandı",
   "en": "Path copied"
- },
- {
-  "id": "bd94ff4a",
-  "key": "Başlat'tan kaldır",
-  "tr": "Başlat'tan kaldır",
-  "en": "Unpin from Start"
  },
  {
   "id": "66b806f3",
@@ -12506,12 +12464,6 @@
   "key": "Dosya yöneticisinin pencerelerindeki yazıların boyutu",
   "tr": "Dosya yöneticisinin pencerelerindeki yazıların boyutu",
   "en": "The size of the text in the file manager's windows"
- },
- {
-  "id": "92bc0ce7",
-  "key": "Klasörden çıkar",
-  "tr": "Klasörden çıkar",
-  "en": "Take out of the folder"
  },
  {
   "id": "533f3598",

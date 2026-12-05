@@ -128,7 +128,7 @@ fn count_new_start(app: &DockApp, action: ClickAction) {
     let app = app.clone();
     std::thread::spawn(move || {
         let apps = crate::quick_search::apps();
-        let Some(i) = rf_win::dock::startpins::app_for_dock(&app, &apps) else { return };
+        let Some(i) = rf_win::dock::startused::app_for_dock(&app, &apps) else { return };
         let entry = &apps[i];
         crate::quick_search::remember(&crate::quick_search::Item {
             target: crate::quick_search::Target::App { id: entry.id.clone(), name: entry.name.clone() },

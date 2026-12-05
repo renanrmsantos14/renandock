@@ -122,8 +122,6 @@ fn face(act: Act, kind: Kind) -> (L, &'static str) {
         },
         Act::Admin => (L::ShieldCheck, t!("Yönetici olarak çalıştır")),
         Act::Location => (L::FolderOpen, t!("Dosya konumunu aç")),
-        Act::PinStart => (L::Pin, t!("Başlat'a sabitle")),
-        Act::UnpinStart => (L::PinOff, t!("Başlat'tan kaldır")),
         Act::PinDock => (L::Pin, t!("Dock'a sabitle")),
         Act::Uninstall => (L::Trash, t!("Uygulamayı kaldır…")),
         Act::OpenWith => (L::AppWindow, t!("Birlikte aç…")),
@@ -184,7 +182,6 @@ impl StartView {
             Entry::Item(Item { target: Target::App { id, .. }, .. }) => Facts {
                 // (offered until the shell has said that the app has no program: see the top of this file)
                 has_program: !self.detail.loaded || self.detail.program.is_some(),
-                pinned_start: self.pins.is_pinned(id),
             },
             _ => Facts::default(),
         }
@@ -287,11 +284,6 @@ impl StartView {
                 } else if let Some(path) = path {
                     // Windows shows its consent prompt: the user asked for it with this choice
                     self.run_then_close(crate::shellless::start_failure_text, move || startapps::launch_file_as_admin(&path), cx);
-                }
-            }
-            Act::PinStart | Act::UnpinStart => {
-                if let Some(app) = app {
-                    self.toggle_pin(&app, cx);
                 }
             }
             Act::PinDock => {
@@ -513,7 +505,7 @@ mod tests {
     fn the_actions_of_a_kind_can_be_told_apart() {
         crate::dock_page::while_turkish(|| {
             for kind in [Kind::App, Kind::Program, Kind::File, Kind::Folder, Kind::Link, Kind::Web, Kind::Setting, Kind::StartMain] {
-                for f in [pane::Facts::default(), pane::Facts { has_program: true, pinned_start: true }] {
+                for f in [pane::Facts::default(), pane::Facts { has_program: true }] {
                     let acts = pane::actions(kind, f);
                     let labels: std::collections::HashSet<&str> = acts.iter().map(|a| face(*a, kind).1).collect();
                     assert_eq!(labels.len(), acts.len(), "{kind:?}");
