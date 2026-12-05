@@ -132,6 +132,34 @@ if ($r) {
 }
 & $probe > "$env:OUT\toasts-probe-depois.txt" 2>&1
 
+# leitor rico (banco de notificações do Windows): uma notificação com imagem, resposta, botões, tag e argumento de abertura, outra
+# com progresso; a sonda diz o que o banco deu a mais e se o Id do banco é o id do leitor. Saída no log (são notificações de teste).
+function Rich($xml, $tag, $group) {
+  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null
+  $x = New-Object Windows.Data.Xml.Dom.XmlDocument
+  $x.LoadXml($xml)
+  $t = [Windows.UI.Notifications.ToastNotification]::new($x)
+  $t.Tag = $tag; $t.Group = $group
+  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($ps).Show($t)
+  Start-Sleep 3
+}
+$foto = "$env:OUT\foto.png"
+$bmp = New-Object System.Drawing.Bitmap 96, 96
+$g = [System.Drawing.Graphics]::FromImage($bmp); $g.Clear([System.Drawing.Color]::OrangeRed); $g.Dispose()
+$bmp.Save($foto, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+$src = 'file:///' + ($foto -replace '\\', '/')
+Rich "<toast launch=`"conversa=42&amp;mensagem=7`" activationType=`"foreground`"><visual><binding template=`"ToastGeneric`"><text>Ana Souza</text><text>Segue a foto do carro</text><text placement=`"attribution`">via Teste</text><image placement=`"appLogoOverride`" hint-crop=`"circle`" src=`"$src`"/><image placement=`"hero`" src=`"$src`"/><image src=`"$src`"/></binding></visual><actions><input id=`"resposta`" type=`"text`" placeHolderContent=`"Responder`"/><action content=`"Enviar`" arguments=`"acao=responder`" activationType=`"background`" hint-inputId=`"resposta`"/><action content=`"Abrir site`" arguments=`"https://example.com/x`" activationType=`"protocol`"/><action content=`"Arquivar`" arguments=`"acao=arquivar`" activationType=`"background`"/></actions></toast>" 'c1' 'g1'
+Rich '<toast><visual><binding template="ToastGeneric"><text>Baixando</text><progress title="arquivo.zip" value="0.4" valueStringOverride="40%" status="Baixando..."/></binding></visual></toast>' 'p1' 'g2'
+$env:RF_TOASTS_PROBE_FULL = '1'
+& $probe > "$env:OUT\toasts-probe-rico.txt" 2>&1
+'--- sonda: leitor rico'; Get-Content "$env:OUT\toasts-probe-rico.txt"
+# sem o banco (pasta vazia no lugar da %LOCALAPPDATA%): a sonda segue lendo pelo leitor de sempre
+$real = $env:LOCALAPPDATA
+$env:LOCALAPPDATA = "$env:OUT\sem-banco"; New-Item -ItemType Directory -Force $env:LOCALAPPDATA | Out-Null
+& $probe > "$env:OUT\toasts-probe-sem-banco.txt" 2>&1
+$env:LOCALAPPDATA = $real; Remove-Item Env:RF_TOASTS_PROBE_FULL
+'--- sonda: sem o banco'; Get-Content "$env:OUT\toasts-probe-sem-banco.txt"
+
 # estilo de pop-up aplicado fora do update: sem RefCell already borrowed ao criar o cartão
 # cada notificação sai num cartão de vidro separado, com o vidro das ilhas do dock
 foreach ($pl in $(if ($full) { 1, 2 } else { @() })) {
