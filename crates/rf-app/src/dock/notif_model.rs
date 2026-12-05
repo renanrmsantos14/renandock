@@ -201,7 +201,7 @@ mod tests {
     const EN: Words = Words { tr: tr_en, pct: |p| format!("{p}%") };
 
     fn toast(id: u32, app_id: &str, created: i64) -> Toast {
-        Toast { id, app_id: app_id.into(), app: app_id.into(), title: String::new(), body: String::new(), created }
+        Toast { id, app_id: app_id.into(), app: app_id.into(), title: String::new(), body: String::new(), created, rich: None }
     }
 
     #[test]

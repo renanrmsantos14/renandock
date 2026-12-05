@@ -15465,5 +15465,17 @@
   "key": "Önizleme açılıyor…",
   "tr": "Önizleme açılıyor…",
   "en": "Opening the preview…"
+ },
+ {
+  "id": "7de436dc",
+  "key": "Önceki bildirimleri göster",
+  "tr": "Önceki bildirimleri göster",
+  "en": "Show earlier notifications"
+ },
+ {
+  "id": "5a8419d1",
+  "key": "Önceki bildirimleri gizle",
+  "tr": "Önceki bildirimleri gizle",
+  "en": "Hide earlier notifications"
  }
 ]

@@ -2554,4 +2554,6 @@ pub const EN: &[(&str, &str)] = &[
     ("Windows pop-up'ı", "Windows pop-up"),
     ("Her uygulamanın bildirimlerine ne olacağını seçin: RenanDock'ın pop-up'ı ve zil, yalnızca zil, hiçbiri ya da Windows'un kendi pop-up'ı. Liste, Windows'un bildirim ayarı olan ve bildirim göndermiş uygulamaları gösterir.", "Choose what happens to each app's notifications: RenanDock's pop-up and the bell, the bell only, nothing at all, or Windows' own pop-up. The list shows the apps Windows has a notification setting for and those that sent a notification."),
     ("Henüz bildirim ayarı olan uygulama yok.", "No apps with a notification setting yet."),
+    ("Önceki bildirimleri göster", "Show earlier notifications"),
+    ("Önceki bildirimleri gizle", "Hide earlier notifications"),
 ];

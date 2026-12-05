@@ -43,6 +43,9 @@ pub struct FullRead {
     pub access: Access,
     /// The program (AUMID) of every notification in the list, so the app can count them by its rules. No texts.
     pub apps: Vec<String>,
+    /// The id ([`Toast::id`]) of every notification in the list: one that is no longer here was taken back (by the app, or read on
+    /// another device), and its pop-up goes. Meaningful only when `access` may read (an unreadable list is empty, not gone).
+    pub ids: Vec<u32>,
     /// The notifications that are new since the last read, in order of arrival. Their texts live only as long as the app keeps them.
     pub fresh: Vec<Toast>,
 }
@@ -236,7 +239,8 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
                             failed_reads = 0;
                             log::debug!("notifications: full read, access {:?}, {} in the list, {} new", s.access, s.toasts.len(), fresh.len());
                             let apps = s.toasts.iter().map(|t| t.app_id.clone()).collect();
-                            on_full(FullRead { access: s.access, apps, fresh });
+                            let ids = s.toasts.iter().map(|t| t.id).collect();
+                            on_full(FullRead { access: s.access, apps, ids, fresh });
                         } else {
                             // the list cannot be had although the access is there (Windows' notification service is restarting, or
                             // gone): once is a passing error, twice in a row is told as "unavailable", so the app gives Windows its
@@ -244,7 +248,7 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
                             failed_reads = failed_reads.saturating_add(1);
                             if failed_reads == 2 {
                                 log::warn!("notifications: the list could not be read twice in a row; told as unavailable");
-                                on_full(FullRead { access: Access::Unavailable, apps: Vec::new(), fresh: Vec::new() });
+                                on_full(FullRead { access: Access::Unavailable, apps: Vec::new(), ids: Vec::new(), fresh: Vec::new() });
                             }
                         }
                     } else if let Some(c) = read(&mut last_read) {
