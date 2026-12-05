@@ -2,8 +2,8 @@
 
 - Nível: 2 (pedido amplo, várias superfícies: pop-up, sino, leitor; não cabe numa sessão)
 - Etapa: 5 de 7 Construir
-- Próximo passo: tarefa 1 (leitor rico do banco) · sozinho
-- Branch e PR: `t3/ux-notificacoes-casos-acoes` · sem PR
+- Próximo passo: CI do PR #27 (testes e prints do agrupamento), depois `qualidade-antes-do-pr` e `verificacao-manter` · sozinho
+- Branch e PR: `t3/ux-notificacoes-casos-acoes` · PR #27 (rascunho até os prints; tarefas 1–2)
 - Protótipo: A (ícones no canto no hover; conversa recolhida mostra só a mais nova + contador). Arquivos em `prototipos/`; B e C descartados
 - Go: 05/12/2026 17:20 por Renan (card; os 4 PRs, tarefas 1–7)
 - PROD: não se aplica (app desktop; release automático no merge da `main`)
@@ -41,8 +41,9 @@ Fato verificado: `wpndatabase.db` abre no lugar em modo somente leitura (SQLite,
 - Mesma tag/grupo: a linha é trocada por uma de `Id` novo (2 → 3), `Order` igual: dá para tratar como atualização do mesmo cartão.
 - Retirada pelo app (`History.Remove`): a linha some em até 3 s.
 
+Verificado depois (run 47565501133): o `Id` do banco é o `id` do `UserNotificationListener`; `NotificationHandler.RecordId` liga ao `HandlerId`.
+
 Não verificado:
-- Se o `Id` do banco é o mesmo `id` do `UserNotificationListener` (necessário para casar as duas leituras ou trocar uma pela outra).
 - Acionar a abertura com o argumento e os botões de outro app. Protocolo (`activationType="protocol"`) é só abrir a URI. `foreground`/`background` dependem do app: desktop com `ToastActivatorCLSID` (COM `INotificationActivationCallback`) ou pacote; só dá para provar com apps reais no notebook. O desenho precisa da queda segura: se não der, abre o app como hoje e esconde os botões que não funcionam.
 - Imagens de apps empacotados (`ms-appx:`/`ms-appdata:`) e remotas (`http`): caminho a resolver por app.
 
@@ -53,8 +54,8 @@ Não verificado:
 ## Tarefas e provas
 | # | Tarefa | Depende de | Cenário (ação → resultado) | Prova | Nível | Resultado |
 |---|---|---|---|---|---|---|
-| 1 | Leitor rico `rf_win::toasts::store`: abre o banco em `mode=ro` (preferir `winsqlite3` do Windows a SQLite embutido), parser puro do XML (launch, imagens, ações, input, progress, scenario), tag/grupo, hora em ticks; casa com o leitor atual; queda para o leitor atual | — | 14, base de 3, 4, 10 | testes do parser com os XML do run 47563472664 + `toasts_probe` no runner mostrando os campos; conferir se `Id` do banco = id do listener | 4 | |
-| 2 | Agrupar: chave (AUMID + tag/grupo, senão título), contador, atualização no lugar, retirada, tempo recomeça; expandir/recolher | 1 | 1, 2, 3, 4 | testes do modelo + prints no `ui-proof` (recolhido, expandido, após retirada) | 5 | |
+| 1 | Leitor rico `rf_win::toasts::store`: abre o banco em `mode=ro` (preferir `winsqlite3` do Windows a SQLite embutido), parser puro do XML (launch, imagens, ações, input, progress, scenario), tag/grupo, hora em ticks; casa com o leitor atual; queda para o leitor atual | — | 14, base de 3, 4, 10 | testes do parser com os XML do run 47563472664 + `toasts_probe` no runner mostrando os campos; conferir se `Id` do banco = id do listener | 4 | passou (run 47565501133: 7 de 7 casam por Id; rico com `images=3, inputs=1, actions=3`; sem o banco, `database: NOT read` e o listener segue). Testes unitários: aguardando CI do PR #27 |
+| 2 | Agrupar: chave (AUMID + tag/grupo, senão título), contador, atualização no lugar, retirada, tempo recomeça; expandir/recolher | 1 | 1, 2, 3, 4 | testes do modelo + prints no `ui-proof` (recolhido, expandido, após retirada) | 5 | construído (commits b0957adf, 77cc302b); aguardando CI. Revisão Opus: 1 alto e 3 médios corrigidos; ficou sem limite de tempo o cartão expandido (conforme a spec) |
 | 3 | Cartão A: ícones no canto no hover sem mudar altura; menu ⋯ com Silenciar 1 h, Só sino, Ignorar, Dispensar todas; X esconde o grupo | 2 | 5, 8, 9 | prints no `ui-proof` (sem hover, hover, menu) + settings conferidos após cada item | 5 | |
 | 4 | Ações rápidas: Copiar (código de 4–8 dígitos), Adiar 1 h com linha "adiada até" no sino, silenciamento temporário que expira | 3 | 6, 7, 8 | testes puros (código, expiração com relógio falso) + `ui-proof`: área de transferência lida depois do clique; adiar com prazo curto por env de teste | 4/5 | |
 | 5 | Conteúdo rico no cartão: miniatura de imagem local e barra de progresso | 1, 2 | 10 | prints no `ui-proof` com toast de imagem e de progresso atualizado | 5 | |
