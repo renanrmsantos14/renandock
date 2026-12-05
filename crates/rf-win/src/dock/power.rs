@@ -32,6 +32,9 @@ impl Action {
     }
 }
 
+/// The four buttons of the panel's bottom row, left to right: Lock, Sleep, Restart, Shut down (each is one click; the last two ask first).
+pub const DIRECT: [Action; 4] = [Action::Lock, Action::Sleep, Action::Restart, Action::Shutdown];
+
 /// The items of the menu on this PC, top to bottom: Hibernate only when `hibernate` (see [`hibernate_offered`]).
 pub fn items(hibernate: bool) -> Vec<Action> {
     Action::ALL.into_iter().filter(|a| hibernate || *a != Action::Hibernate).collect()
@@ -100,22 +103,31 @@ impl Menu {
         }
     }
 
-    /// The answer to the question: yes runs the action, no goes back to the items.
+    /// One of the bottom row's buttons ([`DIRECT`]) was pressed, with no menu in between: lock and sleep run at once, restart and shut
+    /// down ask first. Pressing another button while a question is up asks about that one (or runs it), never the old one.
+    pub fn press(self, action: Action) -> (Menu, Step) {
+        match self {
+            Menu::Closed => Menu::Open.choose(action),
+            other => other.choose(action),
+        }
+    }
+
+    /// The answer to the question: yes runs the action, no puts the question away.
     pub fn answer(self, yes: bool) -> (Menu, Step) {
         match self {
             Menu::Confirming(a) if yes => (Menu::Closed, Step::Run(a)),
-            Menu::Confirming(_) => (Menu::Open, Step::Asking),
+            Menu::Confirming(_) => (Menu::Closed, Step::Asking),
             other => (other, Step::Asking),
         }
     }
 
-    /// Escape: leaves the question for the items, the items for nothing. False when the menu was already closed (Escape then belongs
+    /// Escape: leaves the question, or the items. False when the menu was already closed (Escape then belongs
     /// to the panel).
     pub fn escape(self) -> (Menu, bool) {
         match self {
             Menu::Closed => (Menu::Closed, false),
             Menu::Open => (Menu::Closed, true),
-            Menu::Confirming(_) => (Menu::Open, true),
+            Menu::Confirming(_) => (Menu::Closed, true),
         }
     }
 }
@@ -211,7 +223,7 @@ mod tests {
     fn the_question_runs_the_action_only_on_yes() {
         let asking = Menu::Confirming(Action::Shutdown);
         assert_eq!(asking.answer(true), (Menu::Closed, Step::Run(Action::Shutdown)));
-        assert_eq!(asking.answer(false), (Menu::Open, Step::Asking));
+        assert_eq!(asking.answer(false), (Menu::Closed, Step::Asking), "no puts the question away");
         // an answer with no question runs nothing
         assert_eq!(Menu::Open.answer(true), (Menu::Open, Step::Asking));
         assert_eq!(Menu::Closed.answer(true), (Menu::Closed, Step::Asking));
@@ -229,6 +241,24 @@ mod tests {
     }
 
     #[test]
+    fn the_rows_four_buttons_act_with_no_menu_in_between() {
+        assert_eq!(DIRECT, [Action::Lock, Action::Sleep, Action::Restart, Action::Shutdown]);
+        // lock and sleep run at once, from a closed menu
+        assert_eq!(Menu::Closed.press(Action::Lock), (Menu::Closed, Step::Run(Action::Lock)));
+        assert_eq!(Menu::Closed.press(Action::Sleep), (Menu::Closed, Step::Run(Action::Sleep)));
+        // restart and shut down ask first, and nothing runs before the answer
+        for a in [Action::Restart, Action::Shutdown] {
+            assert_eq!(Menu::Closed.press(a), (Menu::Confirming(a), Step::Asking));
+        }
+        // a press while a question is up asks about the new one, or runs a button that needs no question
+        assert_eq!(Menu::Confirming(Action::Restart).press(Action::Shutdown), (Menu::Confirming(Action::Shutdown), Step::Asking));
+        assert_eq!(Menu::Confirming(Action::Restart).press(Action::Lock), (Menu::Closed, Step::Run(Action::Lock)));
+        // every button of the row is an item Windows' own menu has too, and the ones that ask are exactly restart and shut down
+        assert!(DIRECT.iter().all(|a| Action::ALL.contains(a)));
+        assert_eq!(DIRECT.iter().filter(|a| a.needs_confirmation()).count(), 2);
+    }
+
+    #[test]
     fn a_yes_in_the_moment_after_the_question_appears_is_not_an_answer() {
         // the second click of a double click on "Yeniden başlat" lands on the question that the first click opened
         assert!(!yes_counts(0));
@@ -240,7 +270,7 @@ mod tests {
 
     #[test]
     fn escape_steps_back_one_level_and_leaves_the_panel_alone_until_the_menu_is_closed() {
-        assert_eq!(Menu::Confirming(Action::Restart).escape(), (Menu::Open, true));
+        assert_eq!(Menu::Confirming(Action::Restart).escape(), (Menu::Closed, true));
         assert_eq!(Menu::Open.escape(), (Menu::Closed, true));
         assert_eq!(Menu::Closed.escape(), (Menu::Closed, false));
     }

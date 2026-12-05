@@ -61,15 +61,15 @@ impl StartView {
     /// A folder's tile in the grid (as an app's tile: the square, the name under it).
     pub(super) fn folder_tile(&mut self, i: usize, folder: &PinFolder, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> Stateful<Div> {
         let (hover, sel_fill) = (pal.hover_fill().hsla(), theme.selection);
-        let selected = self.spot == Some(Spot::Pin(i));
-        let picture = self.folder_picture(&folder.apps, page::TILE_ICON, pal, cx);
+        let selected = false; // (the keyboard no longer walks a grid: removido na tarefa 5)
+        let picture = self.folder_picture(&folder.apps, grid::TILE_ICON, pal, cx);
         let name = folder.name.clone();
         let held_name = folder.name.clone();
         v_flex()
             .id(("pin", i))
             .relative()
             .w(px(CELL_W))
-            .h(px(page::TILE_H))
+            .h(px(grid::TILE_H))
             .flex_shrink_0()
             .items_center()
             .pt(px(12.))
@@ -184,7 +184,7 @@ impl StartView {
     pub(super) fn render_folder(&mut self, pal: Palette, view_w: f32, view_h: f32, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(f) = self.folder.as_ref() else { return Vec::new() };
         // (a search typed meanwhile shows its results: the folder gives way)
-        if !self.query.trim().is_empty() || self.page != Page::Home {
+        if !self.query.trim().is_empty() {
             return Vec::new();
         }
         let Some(folder) = self.folder_at(f.tile).cloned() else { return Vec::new() };
@@ -197,22 +197,22 @@ impl StartView {
         let fill = glass_watch::dock_panel_fill(dark, plain);
         let rows = folder.apps.len().div_ceil(FOLDER_COLS).max(1);
         let w = FOLDER_COLS as f32 * CELL_W + 2.0 * FOLDER_PAD;
-        let room = (view_h - 2.0 * PAD - FOLDER_HEAD - 2.0 * FOLDER_PAD).max(page::TILE_H);
-        let grid_h = (rows as f32 * page::TILE_H).min(room);
+        let room = (view_h - 2.0 * PAD - FOLDER_HEAD - 2.0 * FOLDER_PAD).max(grid::TILE_H);
+        let grid_h = (rows as f32 * grid::TILE_H).min(room);
         let h = FOLDER_HEAD + grid_h + 2.0 * FOLDER_PAD;
         let (x, y) = (((view_w - w) / 2.0).max(8.0), ((view_h - h) / 2.5).max(8.0));
         let mut grid = v_flex().id("start-folder-apps").w_full().h(px(grid_h)).overflow_y_scroll();
         for line in folder.apps.chunks(FOLDER_COLS) {
-            let mut row = h_flex().h(px(page::TILE_H)).flex_shrink_0();
+            let mut row = h_flex().h(px(grid::TILE_H)).flex_shrink_0();
             for &a in line {
                 let Some(app) = self.apps.get(a).cloned() else { continue };
-                let icon = self.app_picture(&app, page::TILE_ICON, pal, cx);
+                let icon = self.app_picture(&app, grid::TILE_ICON, pal, cx);
                 let (a1, a2) = (app.clone(), app.clone());
                 row = row.child(
                     v_flex()
                         .id(("folder-app", a))
                         .w(px(CELL_W))
-                        .h(px(page::TILE_H))
+                        .h(px(grid::TILE_H))
                         .flex_shrink_0()
                         .items_center()
                         .pt(px(12.))

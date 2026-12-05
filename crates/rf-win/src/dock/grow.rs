@@ -44,12 +44,12 @@ pub const CONTENT_FADE_START: f32 = 0.5;
 /// it was, so a slow engine costs the press some delay and never a frame of the dark box.
 pub const ARM_ENGINE_MAX_MS: u64 = 1000;
 
-/// What the Start panel gives up when it grows out of the left island: its own bottom row (the line above it and the 64 px row with the
+/// What the Start panel gives up when it grows out of the left island: its own bottom row (the line above it and the 64 px row of the grown geometry with the
 /// account, the gear and the power button). The glass's bottom row is the island's row then (the logo, the search field and the
 /// weather), and the account, the gear and the power button stand in a header at the TOP of the panel instead, where the panel's search
 /// field was (`rf-app`'s `dock/grow_head.rs`), so the glass is this much shorter than the panel was and the content between the header
 /// and the island's row keeps the height it had.
-pub const OWN_ROW_H: f32 = startpage::DIVIDER_H + startpage::FOOTER_H;
+pub const OWN_ROW_H: f32 = startpage::DIVIDER_H + startpage::GROWN_ROW_H;
 
 /// The height (logical px) a panel that gives up its own bottom row is placed with, from the height it would have had with it: the
 /// content above keeps the height it had, the row is the island's. At least 1.
@@ -57,8 +57,8 @@ pub fn height_without_own_row(h: f32) -> f32 {
     (h - OWN_ROW_H).max(1.0)
 }
 
-/// The inverse for the page layout: the panel's height as the layout worked it out before (`startpage::home_layout` counts the line and
-/// the row as part of its chrome), from the height of the content area above the island's row.
+/// The inverse for the page layout: the panel's height as the layout worked it out before (the line and the row count as part of the
+/// panel's chrome), from the height of the content area above the island's row.
 pub fn height_with_own_row(content_h: f32) -> f32 {
     content_h + OWN_ROW_H
 }

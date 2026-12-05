@@ -1,6 +1,7 @@
-//! The Start panel's "Tüm uygulamalar" list: the order of the names (the current language's alphabet, Turkish letters included), the
-//! letter headers between them, the flat rows the virtual list shows, and how the arrow keys move through the pinned grid and the
-//! list. Pure: names in, rows out.
+//! The order of app names (the current language's alphabet, Turkish letters included), the letter headers between them and the flat
+//! rows of a lettered list, plus the arrow keys' vocabulary ([`Move`]) and the result list's selection ([`step_results`]). Pure: names
+//! in, rows out. The Start panel has no list of all apps any more (every app is reached through the search); the sorting and the rows
+//! stay for the next tasks' cleanup (task 5) and for `examples/start_probe.rs`.
 
 use std::cmp::Ordering;
 
@@ -125,37 +126,7 @@ pub fn rows(sorted: &[App], turkish: bool) -> Vec<Row> {
     out
 }
 
-/// The row an app has in [`rows`]' output (for scrolling it into view).
-pub fn row_of_app(rows: &[Row], app: usize) -> Option<usize> {
-    rows.iter().position(|r| *r == Row::App(app))
-}
-
-/// The app on the last row of the list that is fully in view, for a list scrolled `top_px` down (a positive number) in a viewport
-/// `viewport_px` high whose rows are all `row_px` high (the list is a uniform one: headers and apps are the same height). A header on
-/// that row gives the app above it. `None`: nothing measured yet (a viewport or row of no height) or no app at or above that row.
-pub fn last_visible_app(rows: &[Row], top_px: f32, viewport_px: f32, row_px: f32) -> Option<usize> {
-    if !(row_px > 0.0 && viewport_px >= row_px && top_px.is_finite() && viewport_px.is_finite()) || rows.is_empty() {
-        return None;
-    }
-    // rows [0, n) end at or above the viewport's bottom edge; a row cut by the edge is not "fully in view"
-    let n = (((top_px.max(0.0) + viewport_px) / row_px + 1e-3).floor() as usize).min(rows.len());
-    rows[..n].iter().rev().find_map(|r| match r {
-        Row::App(j) => Some(*j),
-        Row::Header(_) => None,
-    })
-}
-
 // ---------------------------------------------------------------- the keyboard
-
-/// The pinned grid's width in cells.
-pub const GRID_COLS: usize = 6;
-
-/// Where the keyboard cursor is: on a pinned app or on an app of the list (its index in the sorted list).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cursor {
-    Pin(usize),
-    App(usize),
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Move {
@@ -165,60 +136,6 @@ pub enum Move {
     Down,
     PageUp,
     PageDown,
-}
-
-/// How many apps a page key jumps over in the list.
-pub const PAGE: usize = 8;
-
-/// The cursor after an arrow or page key. `None` in, a down or right arrow lands on the first thing there is; an arrow that has
-/// nowhere to go leaves the cursor where it is. Left and right only move inside the grid (in the list the keys belong to the text
-/// field).
-pub fn step(cur: Option<Cursor>, mv: Move, pins: usize, apps: usize) -> Option<Cursor> {
-    let first = || if pins > 0 { Some(Cursor::Pin(0)) } else if apps > 0 { Some(Cursor::App(0)) } else { None };
-    let Some(cur) = cur else {
-        return match mv {
-            Move::Down | Move::Right | Move::PageDown => first(),
-            _ => None,
-        };
-    };
-    match cur {
-        Cursor::Pin(i) => {
-            let i = i.min(pins.saturating_sub(1));
-            Some(match mv {
-                Move::Left => Cursor::Pin(i.saturating_sub(1)),
-                Move::Right => Cursor::Pin((i + 1).min(pins.saturating_sub(1))),
-                Move::Up | Move::PageUp => Cursor::Pin(if i >= GRID_COLS { i - GRID_COLS } else { i }),
-                Move::Down | Move::PageDown => {
-                    if (i / GRID_COLS + 1) * GRID_COLS < pins {
-                        Cursor::Pin((i + GRID_COLS).min(pins - 1))
-                    } else if apps > 0 {
-                        Cursor::App(0)
-                    } else {
-                        Cursor::Pin(i)
-                    }
-                }
-            })
-        }
-        Cursor::App(j) => {
-            let j = j.min(apps.saturating_sub(1));
-            Some(match mv {
-                Move::Left | Move::Right => Cursor::App(j),
-                Move::Up => {
-                    if j > 0 {
-                        Cursor::App(j - 1)
-                    } else if pins > 0 {
-                        // the last pinned app (the list has no column to stay under)
-                        Cursor::Pin(pins - 1)
-                    } else {
-                        Cursor::App(0)
-                    }
-                }
-                Move::Down => Cursor::App((j + 1).min(apps.saturating_sub(1))),
-                Move::PageUp => Cursor::App(j.saturating_sub(PAGE)),
-                Move::PageDown => Cursor::App((j + PAGE).min(apps.saturating_sub(1))),
-            })
-        }
-    }
 }
 
 /// A result list's selection after an up or down arrow, wrapping at both ends like the quick search does (`n` rows).
@@ -313,8 +230,6 @@ mod tests {
         assert_eq!(idx, (0..a.len()).collect::<Vec<_>>());
         assert!(matches!(r[0], Row::Header(_)));
         assert!(matches!(r[1], Row::App(0)));
-        assert_eq!(row_of_app(&r, 0), Some(1));
-        assert_eq!(row_of_app(&r, 99), None);
         // a header never follows a header
         assert!(r.windows(2).all(|w| !(matches!(w[0], Row::Header(_)) && matches!(w[1], Row::Header(_)))));
         assert!(rows(&[], true).is_empty());
@@ -342,75 +257,11 @@ mod tests {
         assert!(a.windows(2).all(|w| compare(&w[0].name, &w[1].name, true) != Ordering::Greater));
     }
 
-    // ---- keyboard
-
-    #[test]
-    fn down_from_nothing_lands_on_the_first_pin_or_the_first_app() {
-        assert_eq!(step(None, Move::Down, 5, 10), Some(Cursor::Pin(0)));
-        assert_eq!(step(None, Move::Down, 0, 10), Some(Cursor::App(0)));
-        assert_eq!(step(None, Move::Down, 0, 0), None);
-        assert_eq!(step(None, Move::Up, 5, 10), None);
-    }
-
-    #[test]
-    fn the_grid_moves_by_cells_and_rows_and_falls_through_to_the_list() {
-        // 8 pins: a row of six and a row of two
-        assert_eq!(step(Some(Cursor::Pin(0)), Move::Right, 8, 10), Some(Cursor::Pin(1)));
-        assert_eq!(step(Some(Cursor::Pin(7)), Move::Right, 8, 10), Some(Cursor::Pin(7)), "no wrap");
-        assert_eq!(step(Some(Cursor::Pin(0)), Move::Left, 8, 10), Some(Cursor::Pin(0)));
-        assert_eq!(step(Some(Cursor::Pin(2)), Move::Down, 8, 10), Some(Cursor::Pin(7)), "the partial row's last cell");
-        assert_eq!(step(Some(Cursor::Pin(7)), Move::Up, 8, 10), Some(Cursor::Pin(1)));
-        assert_eq!(step(Some(Cursor::Pin(7)), Move::Down, 8, 10), Some(Cursor::App(0)));
-        assert_eq!(step(Some(Cursor::Pin(7)), Move::Down, 8, 0), Some(Cursor::Pin(7)), "no list to fall into");
-        assert_eq!(step(Some(Cursor::Pin(3)), Move::Up, 8, 10), Some(Cursor::Pin(3)), "top row");
-    }
-
-    #[test]
-    fn the_list_moves_by_apps_and_pages_and_climbs_back_into_the_grid() {
-        assert_eq!(step(Some(Cursor::App(3)), Move::Down, 5, 10), Some(Cursor::App(4)));
-        assert_eq!(step(Some(Cursor::App(9)), Move::Down, 5, 10), Some(Cursor::App(9)));
-        assert_eq!(step(Some(Cursor::App(0)), Move::Up, 5, 10), Some(Cursor::Pin(4)));
-        assert_eq!(step(Some(Cursor::App(0)), Move::Up, 0, 10), Some(Cursor::App(0)));
-        assert_eq!(step(Some(Cursor::App(3)), Move::PageDown, 5, 100), Some(Cursor::App(3 + PAGE)));
-        assert_eq!(step(Some(Cursor::App(3)), Move::PageUp, 5, 100), Some(Cursor::App(0)));
-        assert_eq!(step(Some(Cursor::App(95)), Move::PageDown, 5, 100), Some(Cursor::App(99)));
-        // left and right belong to the text field
-        assert_eq!(step(Some(Cursor::App(3)), Move::Left, 5, 10), Some(Cursor::App(3)));
-    }
-
-    #[test]
-    fn a_cursor_beyond_a_list_that_shrank_is_pulled_back() {
-        assert_eq!(step(Some(Cursor::App(50)), Move::Up, 0, 10), Some(Cursor::App(8)));
-        assert_eq!(step(Some(Cursor::Pin(50)), Move::Left, 3, 10), Some(Cursor::Pin(1)));
-    }
-
     #[test]
     fn results_wrap_at_both_ends() {
         assert_eq!(step_results(0, true, 5), 4);
         assert_eq!(step_results(4, false, 5), 0);
         assert_eq!(step_results(2, false, 5), 3);
         assert_eq!(step_results(0, true, 0), 0);
-    }
-
-    #[test]
-    fn the_app_nearest_to_a_field_below_is_the_last_app_fully_in_view() {
-        // rows: A header, apps 0 and 1, a header, apps 2 and 3 (rows 0..6), each 40 px high, a viewport of 120 px = three rows
-        let rows = vec![Row::Header("A".into()), Row::App(0), Row::App(1), Row::Header("B".into()), Row::App(2), Row::App(3)];
-        assert_eq!(last_visible_app(&rows, 0.0, 120.0, 40.0), Some(1), "rows 0..3 are in view: the last app among them");
-        // scrolled by one row: rows 1..4 are in view, row 3 is a header, so the app above it
-        assert_eq!(last_visible_app(&rows, 40.0, 120.0, 40.0), Some(1));
-        // scrolled by half a row: row 3 is cut by the bottom edge, the last row fully in view is row 2
-        assert_eq!(last_visible_app(&rows, 20.0, 120.0, 40.0), Some(1));
-        // scrolled to the end (three rows in view: 3, 4, 5)
-        assert_eq!(last_visible_app(&rows, 120.0, 120.0, 40.0), Some(3));
-        // a viewport taller than the list shows all of it
-        assert_eq!(last_visible_app(&rows, 0.0, 1000.0, 40.0), Some(3));
-        // nothing measured, or only a header in view: nothing
-        assert_eq!(last_visible_app(&rows, 0.0, 0.0, 40.0), None);
-        assert_eq!(last_visible_app(&rows, 0.0, 120.0, 0.0), None);
-        assert_eq!(last_visible_app(&rows, 0.0, 39.0, 40.0), None, "not even one whole row");
-        assert_eq!(last_visible_app(&rows, 0.0, 40.0, 40.0), None, "only the first header fits");
-        assert_eq!(last_visible_app(&[], 0.0, 120.0, 40.0), None);
-        assert_eq!(last_visible_app(&rows, f32::NAN, 120.0, 40.0), None);
     }
 }
