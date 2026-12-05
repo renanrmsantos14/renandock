@@ -1,10 +1,10 @@
 # UX das notificações (todos os casos e ações)
 
 - Nível: 2 (pedido amplo, várias superfícies: pop-up, sino, leitor; não cabe numa sessão)
-- Etapa: 2 de 7 Protótipo
-- Próximo passo: referências visuais e 2–3 variações do cartão · sozinho, depois escolha com você
+- Etapa: 4 de 7 Go
+- Próximo passo: card do Go · com você
 - Branch e PR: `t3/ux-notificacoes-casos-acoes` · sem PR
-- Protótipo: pendente
+- Protótipo: A (ícones no canto no hover; conversa recolhida mostra só a mais nova + contador). Arquivos em `prototipos/`; B e C descartados
 - Go:
 - PROD: não se aplica (app desktop; release automático no merge da `main`)
 - Atualizado: 05/12/2026
@@ -18,6 +18,10 @@ Continua `docs/features/notificacoes-proprias/` (rodadas 1 e 2, na `main` até a
 | 05/12/2026 17:05 | Dores a resolver: abrir o app e não a conversa; muitos cartões/rajada; faltam ações rápidas (expandir, copiar, adiar, silenciar por um tempo, dispensar todas, teclado). "Chega na hora errada" não foi marcado: fora do foco desta rodada | Resposta do card | Renan (card) |
 | 05/12/2026 17:05 | X do pop-up só esconde; a notificação fica no sino. Remover de vez é no sino ou por gesto separado | Como hoje, sem perda acidental | Renan (card) |
 | 05/12/2026 17:05 | Sequência do mesmo app/contato vira um cartão que atualiza, com contador e expandir | Menos cartões na rajada | Renan (card) |
+| 05/12/2026 17:17 | Protótipo A: Copiar, Adiar, ⋯ e X como ícones no canto no hover | Um clique a menos nas ações rápidas | Renan (card) |
+| 05/12/2026 17:17 | Cartão agrupado recolhido mostra só a mais nova + contador | Ocupa menos tela | Renan (card) |
+| 05/12/2026 17:17 | Assumi: adiamento só em memória (por id), sem texto em disco; silenciar por 1 h é camada por cima da regra do app; agrupar no sino fica fora | Mantém a decisão de não guardar histórico; menor mudança | Claude (assumido) |
+| 05/12/2026 17:17 | Sem referências do `pablooo` (MCP conectou sem ferramentas); protótipos a partir de padrões conhecidos | Falha de ferramenta | Claude (registrado) |
 
 ## Base existente (lida em 05/12/2026)
 - `rf_win::toasts::Toast` só tem `id`, `app_id`, `app`, `title`, `body`, `created`. O leitor (`listener.rs`) pega apenas os textos do binding `ToastGeneric`: sem imagem, botões, resposta rápida, progresso, cenário (chamada/alarme), tag/grupo nem argumento de abertura.
@@ -49,9 +53,20 @@ Não verificado:
 ## Tarefas e provas
 | # | Tarefa | Depende de | Cenário (ação → resultado) | Prova | Nível | Resultado |
 |---|---|---|---|---|---|---|
+| 1 | Leitor rico `rf_win::toasts::store`: abre o banco em `mode=ro` (preferir `winsqlite3` do Windows a SQLite embutido), parser puro do XML (launch, imagens, ações, input, progress, scenario), tag/grupo, hora em ticks; casa com o leitor atual; queda para o leitor atual | — | 14, base de 3, 4, 10 | testes do parser com os XML do run 47563472664 + `toasts_probe` no runner mostrando os campos; conferir se `Id` do banco = id do listener | 4 | |
+| 2 | Agrupar: chave (AUMID + tag/grupo, senão título), contador, atualização no lugar, retirada, tempo recomeça; expandir/recolher | 1 | 1, 2, 3, 4 | testes do modelo + prints no `ui-proof` (recolhido, expandido, após retirada) | 5 | |
+| 3 | Cartão A: ícones no canto no hover sem mudar altura; menu ⋯ com Silenciar 1 h, Só sino, Ignorar, Dispensar todas; X esconde o grupo | 2 | 5, 8, 9 | prints no `ui-proof` (sem hover, hover, menu) + settings conferidos após cada item | 5 | |
+| 4 | Ações rápidas: Copiar (código de 4–8 dígitos), Adiar 1 h com linha "adiada até" no sino, silenciamento temporário que expira | 3 | 6, 7, 8 | testes puros (código, expiração com relógio falso) + `ui-proof`: área de transferência lida depois do clique; adiar com prazo curto por env de teste | 4/5 | |
+| 5 | Conteúdo rico no cartão: miniatura de imagem local e barra de progresso | 1, 2 | 10 | prints no `ui-proof` com toast de imagem e de progresso atualizado | 5 | |
+| 6 | Abrir na conversa e botões do app: protocolo primeiro; depois ativador COM de app desktop; pacote e resposta só se provados; queda segura | 1, 3 | 11, 12 | runner: toast de protocolo abre a URI. Apps reais (WhatsApp, Teams, Outlook) só no notebook `Betinhos-Renan`, com você | 5 | |
+| 7 | Atalho global para abrir/dispensar a mais recente; opção em Configurações > Notificações; textos pt-BR/en | 3 | 13 | teste do modelo + `ui-proof` enviando a tecla | 5 | |
+
+Entrega em PRs empilhados: PR 1 = tarefas 1–2; PR 2 = 3–4; PR 3 = 5 e 7; PR 4 = 6 (a de maior risco, por último). Modelo: Sonnet nas tarefas; Opus na 1 (banco de outro programa, privacidade) e na 6 (ativação COM).
+Ponto mais fraco: tarefa 6 depende de cada app e o banco não é documentado. Alternativa se cair: ficar com 1–5 e 7 (agrupar, ações rápidas, imagem), abrindo só o app.
 
 ## Pendências e fora de escopo
--
+- Fora: momento errado (tela cheia, compartilhando, Não Perturbe, ausente); agrupar por conversa no sino; chamadas/alarmes seguem no Windows.
+- `tools/diag/wpn_dump.py` e `diag-notif-banco.yml` são do teste; decidir na entrega se ficam.
 
 ## Retro
 -
