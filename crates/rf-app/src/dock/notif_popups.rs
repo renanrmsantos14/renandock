@@ -148,6 +148,14 @@ fn same_slot(a: &Toast, b: &Toast) -> bool {
     }
 }
 
+/// Whether `a` arrived after `b`: by the time, and by Windows' number (which grows) within a second or when a time is missing.
+fn arrived_after(a: &Toast, b: &Toast) -> bool {
+    if a.created == 0 || b.created == 0 || a.created == b.created {
+        return a.id > b.id;
+    }
+    a.created > b.created
+}
+
 /// Puts `new` (in order of arrival) in the cards, then drops the oldest cards above `cap`.
 pub fn add(cards: &mut Vec<Card>, new: Vec<Toast>, cap: usize) {
     for t in new {
@@ -168,7 +176,10 @@ pub fn add(cards: &mut Vec<Card>, new: Vec<Toast>, cap: usize) {
             Some(ci) => {
                 // (the card that has just heard something is the newest one)
                 let mut c = cards.remove(ci);
-                c.toasts.push(t);
+                // (in order of arrival: one that comes back from a snooze goes before what arrived meanwhile, so the card's newest is
+                // still the newest)
+                let at = c.toasts.iter().position(|old| arrived_after(old, &t)).unwrap_or(c.toasts.len());
+                c.toasts.insert(at, t);
                 if c.toasts.len() > CARD_KEEP {
                     c.toasts.remove(0);
                 }
@@ -764,5 +775,19 @@ mod tests {
         let mut cards = Vec::new();
         add(&mut cards, back, 20);
         assert_eq!(ids(&cards), [[1, 2]], "they group as usual: one card, +1");
+    }
+
+    #[test]
+    fn a_notification_back_from_a_snooze_goes_before_what_arrived_meanwhile() {
+        let at = |id: u32, created: i64| Toast { created, ..titled(id, "A!A", "Ana") };
+        let mut cards = Vec::new();
+        // 3 arrived while 1 and 2 were snoozed; then they come back
+        add(&mut cards, vec![at(3, 30)], 20);
+        add(&mut cards, vec![at(1, 10), at(2, 20)], 20);
+        assert_eq!(ids(&cards), [[1, 2, 3]]);
+        assert_eq!(cards[0].newest().id, 3, "the card still shows the newest");
+        // within the same second, and without a time, Windows' number says the order
+        add(&mut cards, vec![at(5, 30), at(4, 0)], 20);
+        assert_eq!(ids(&cards), [[1, 2, 3, 4, 5]]);
     }
 }

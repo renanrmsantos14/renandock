@@ -267,9 +267,37 @@ pub fn menu_height(look: &PopupLook) -> f32 {
 /// The only run of 4 to 8 digits of `text` (a run is the digits between two characters that are not digits, so a longer number
 /// has none), or `None` when there is none or there are two.
 fn single_code(text: &str) -> Option<&str> {
-    let mut codes = text.split(|c: char| !c.is_ascii_digit()).filter(|run| (4..=8).contains(&run.len()));
-    let code = codes.next()?;
-    codes.next().is_none().then_some(code)
+    let b = text.as_bytes();
+    let (mut found, mut i) = (None, 0);
+    while i < b.len() {
+        if !b[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if !(4..=8).contains(&(i - start)) || part_of_number(text, start, i) {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        // (an ASCII digit is never inside a UTF-8 sequence: both ends are char boundaries)
+        found = Some(&text[start..i]);
+    }
+    found
+}
+
+/// Whether the digits at `start..end` are a piece of a date, a time, a price or a postal code rather than a code to type in: joined
+/// to more digits by `/ . , : -` ("05/12/2026", "1.500,00", "01310-100"), or after a currency sign ("R$ 1500").
+fn part_of_number(text: &str, start: usize, end: usize) -> bool {
+    let b = text.as_bytes();
+    let joins = |c: u8| b"/.,:-".contains(&c);
+    let before = start >= 2 && joins(b[start - 1]) && b[start - 2].is_ascii_digit();
+    let after = end + 1 < b.len() && joins(b[end]) && b[end + 1].is_ascii_digit();
+    before || after || text[..start].trim_end().ends_with('$')
 }
 
 /// What the copy button puts on the clipboard: the code when the text has exactly one (a code to type in: 4 to 8 digits not part of a
@@ -1097,7 +1125,8 @@ impl Render for CardView {
         let (mute_before, mute_after) = mute_text.split_once("{app}").unwrap_or((mute_text, ""));
         let (mute_before, mute_after) = (mute_before.trim(), mute_after.trim());
         let menu_panel = move || {
-            div().w_full().h(z(MENU_H)).flex_shrink_0().px(z(PAD)).pb(z(8.)).child(
+            // (a press between the entries is the menu's, not the card's)
+            div().w_full().h(z(MENU_H)).flex_shrink_0().px(z(PAD)).pb(z(8.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
                 div()
                     .size_full()
                     .p(z(4.))
@@ -1166,6 +1195,8 @@ impl Render for CardView {
             .right(z(PAD - CORNER_PAD))
             .rounded_full()
             .bg(strip_fill)
+            // (a press between two buttons is the strip's, not the card's: it does not open the app)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .h(z(CORNER_BTN + 2. * CORNER_PAD))
@@ -1423,6 +1454,11 @@ mod tests {
         assert_eq!(text_to_copy("Código 7788", "   "), "7788", "no body: the code of the title");
         assert_eq!(text_to_copy("Código 7788", "Pauta"), "Pauta", "the body wins over the title");
         assert_eq!(text_to_copy("", ""), "");
+        // a year, a price, a postal code and a time are not codes: the whole text
+        for whole in ["Reunião 05/12/2026", "Total R$ 1500", "Total R$1500,00", "CEP 01310-100", "Saldo 1.500,00", "Voo 2026-12-05 14:3000"] {
+            assert_eq!(text_to_copy("Banco", whole), whole);
+        }
+        assert_eq!(text_to_copy("Banco", "Em 05/12/2026 seu código é 482913."), "482913", "the date is not a second code");
     }
 
     #[test]

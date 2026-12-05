@@ -702,7 +702,13 @@ pub fn muted_until(muted: &BTreeMap<String, i64>, aumid: &str, now: i64) -> Opti
         .get(aumid)
         .or_else(|| muted.iter().find(|(k, _)| k.eq_ignore_ascii_case(aumid)).map(|(_, v)| v))
         .copied()
-        .filter(|until| now < *until)
+        .filter(|until| mute_holds(*until, now))
+}
+
+/// Whether a silence that ends at `until` holds at `now`: not over, and not further away than a silence can be (a clock that went
+/// back, or a file written by hand, must not silence a program for good).
+fn mute_holds(until: i64, now: i64) -> bool {
+    now < until && until <= now.saturating_add(MUTE_SECS)
 }
 
 /// Whether the program is silenced at `now`: until its time, its notifications go to the bell as with the "Bell only" rule, and then
@@ -717,10 +723,10 @@ pub fn with_mute(muted: &mut BTreeMap<String, i64>, aumid: &str, until: i64) {
     muted.insert(aumid.to_string(), until);
 }
 
-/// Takes out the silences that are over at `now`. Returns whether anything went.
+/// Takes out the silences that are over at `now` (and the ones too far away to be real: see [`mute_holds`]). Returns whether anything went.
 pub fn prune_muted(muted: &mut BTreeMap<String, i64>, now: i64) -> bool {
     let before = muted.len();
-    muted.retain(|_, until| now < *until);
+    muted.retain(|_, until| mute_holds(*until, now));
     muted.len() != before
 }
 
@@ -2961,6 +2967,12 @@ dock_own_notifications = 3
         assert!(prune_muted(&mut m, 2_000));
         assert_eq!(m.keys().map(String::as_str).collect::<Vec<_>>(), ["contoso.app!app"]);
         assert!(!prune_muted(&mut m, 2_000), "nothing more to clean");
+        // further away than a silence can be (the clock went back, the file was written by hand): not a silence, and cleaned
+        with_mute(&mut m, "Far!A", 2_000 + super::MUTE_SECS + 1);
+        assert!(!is_muted(&m, "Far!A", 2_000));
+        assert!(is_muted(&m, "Far!A", 2_001), "an hour away at most");
+        assert!(prune_muted(&mut m, 2_000));
+        assert!(!m.contains_key("Far!A"));
     }
 
     #[test]
