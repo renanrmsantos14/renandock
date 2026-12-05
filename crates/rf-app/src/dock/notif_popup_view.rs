@@ -10,6 +10,12 @@
 //! app") show only after that button was pressed, in place of the body, and go again when the pointer leaves the card
 //! ([`menu_after`]): shown on hover alone, they lay right where a click to open the app lands, and were pressed by mistake.
 //!
+//! A CONVERSATION IS ONE CARD (`notif_popups::Card`): the newest notification, a `+N` pill with how many came before and, only then, an
+//! arrow in the title row. The arrow opens the earlier ones ([`MAX_EARLIER`] at most, the oldest on top, the newest of them just above
+//! the card's own text) and closes them again; it is the arrow's own click, not the card's (which opens the app). An open card does not
+//! go by the clock; closing it starts its time again, as does every notification that joins the card. The card's window is taller by
+//! the rows ([`card_height`]) and the stack is laid out again. The x hides the whole card.
+//!
 //! WHAT THE USER CHOSE (Settings → Notifications, [`PopupLook`]): how long a card stays (or until it is closed), how many show at
 //! once, the cards' size and their colours (the glass, or a solid light or dark card).
 //!
@@ -60,7 +66,7 @@ use super::backdrop::{self, IslandGlass};
 use super::cc_model::Words;
 use super::icons::{self, IconCache};
 use super::look::{Env, Palette, Tint};
-use super::notif_popups::{self, PopupQueue};
+use super::notif_popups::{self, Card, PopupQueue};
 use super::popup_win;
 use crate::settings::{self, NotifRule, Settings};
 
@@ -80,6 +86,10 @@ const SHIFT: f32 = 8.0;
 const ENTER_MS: u64 = 160;
 const LEAVE_MS: u64 = 120;
 const APP_ICON: f32 = 34.0;
+/// How many earlier notifications an open card shows.
+pub const MAX_EARLIER: usize = 5;
+/// The height one earlier notification adds to an open card: a 16 px line and the 1 px gap of the text column.
+const ROW_H: f32 = 17.0;
 const TICK: Duration = Duration::from_millis(16);
 /// How often a card's glass is looked at (the engine's state, the brightness behind it).
 const GLASS_TICK: Duration = Duration::from_millis(100);
@@ -202,9 +212,30 @@ pub fn menu_after(menu: Option<u32>, hover: Option<u32>) -> Option<u32> {
     menu.filter(|m| hover == Some(*m))
 }
 
-/// The ids of the queued pop-ups of one program.
-pub fn ids_of_app(items: &[Toast], aumid: &str) -> Vec<u32> {
-    items.iter().filter(|t| t.app_id.eq_ignore_ascii_case(aumid)).map(|t| t.id).collect()
+/// The ids of the queued cards of one program.
+pub fn ids_of_app(items: &[Card], aumid: &str) -> Vec<u32> {
+    items.iter().filter(|c| c.newest().app_id.eq_ignore_ascii_case(aumid)).map(|c| c.id).collect()
+}
+
+/// How many earlier notifications a card shows: none while it is closed or when it holds one; else the earlier ones, up to
+/// [`MAX_EARLIER`].
+pub fn expanded_rows(earlier: usize, open: bool) -> usize {
+    if open { earlier.min(MAX_EARLIER) } else { 0 }
+}
+
+/// A card's height, logical px: its own, plus [`ROW_H`] for each earlier notification it shows.
+pub fn card_height(look: &PopupLook, rows: usize) -> f32 {
+    look.card_h() + rows as f32 * ROW_H * look.k
+}
+
+/// The line an earlier notification takes in an open card: its body, led by its title when that is not the title of the card (a
+/// conversation grouped by the app's own group can have more than one); the title alone when there is no body.
+pub fn earlier_line(t: &Toast, card_title: &str) -> String {
+    let body = t.body.trim();
+    if t.title == card_title {
+        return if body.is_empty() { t.title.clone() } else { body.to_string() };
+    }
+    if body.is_empty() { t.title.clone() } else { format!("{}: {}", t.title, body) }
 }
 
 /// The distance of a corner pop-up from the screen's edges, logical px.
@@ -238,11 +269,11 @@ impl PopupPlace {
     }
 }
 
-/// The top of the card in slot `i` of `n` (oldest first), logical px from the stack's top: the newest card is the bottom one, or the
-/// top one in the top corner.
-fn card_top(place: PopupPlace, i: usize, n: usize, card_h: f32) -> f32 {
-    let row = if place.newest_on_top() { n - 1 - i } else { i };
-    row as f32 * (card_h + GAP)
+/// The top of the card in slot `i` of the cards of `heights` (oldest first), logical px from the stack's top: the newest card is the
+/// bottom one, or the top one in the top corner.
+fn card_top(place: PopupPlace, i: usize, heights: &[f32]) -> f32 {
+    let before = if place.newest_on_top() { &heights[(i + 1).min(heights.len())..] } else { &heights[..i.min(heights.len())] };
+    before.iter().map(|h| h + GAP).sum()
 }
 
 /// How far a card's content is from its place while it comes in or goes (`shift` from 0 to [`SHIFT`]): from below at the dock, from
@@ -265,10 +296,12 @@ pub fn corner_rect(top: bool, size: (f32, f32), scale: f32, work: Rect, glass: R
     Rect::from_xywh(right - w, y, w, h)
 }
 
-/// The size of the stack of `n` cards, logical px (each card's window is its part of it).
-pub fn window_size(n: usize, look: &PopupLook) -> (f32, f32) {
-    let n = n.max(1) as f32;
-    (look.card_w(), n * look.card_h() + (n - 1.0) * GAP)
+/// The size of the stack of the cards of `heights` (see [`card_height`]), logical px (each card's window is its part of it).
+pub fn window_size(heights: &[f32], look: &PopupLook) -> (f32, f32) {
+    if heights.is_empty() {
+        return (look.card_w(), look.card_h());
+    }
+    (look.card_w(), heights.iter().sum::<f32>() + (heights.len() - 1) as f32 * GAP)
 }
 
 // ---------------------------------------------------------------- the host side
@@ -349,12 +382,12 @@ fn sync_now(cx: &mut App) {
     if super::host::is_fullscreen(cx) {
         notif_popups::clear(cx);
     }
-    let items: Vec<Toast> = cx.global::<PopupQueue>().items().to_vec();
+    let items: Vec<Card> = cx.global::<PopupQueue>().items().to_vec();
     let max = PopupLook::of(cx).max_shown;
     // only the newest are drawn; an older one that is pushed out is not drawn later either (it is in the bell)
     if items.len() > max {
-        for t in &items[..items.len() - max] {
-            notif_popups::dismiss(t.id, cx);
+        for c in &items[..items.len() - max] {
+            notif_popups::dismiss(c.id, cx);
         }
         // (the dismissal changes the queue again, which brings this function back with the trimmed list)
         return;
@@ -388,7 +421,7 @@ fn make_window(cards: Entity<Cards>, cx: &mut App) -> Option<Win> {
 /// a corner, on the dock's own monitor) and each card's window is its part of it. A window whose card has gone is hidden and freed.
 fn place(cx: &mut App) {
     let Some(cards) = cx.try_global::<PopupHost>().and_then(|h| h.cards.clone()) else { return };
-    let ids: Vec<u32> = cards.read(cx).slots.iter().map(|s| s.toast.id).collect();
+    let ids: Vec<u32> = cards.read(cx).slots.iter().map(|s| s.card.id).collect();
     let mut gone = Vec::new();
     for w in &mut host_g(cx).wins {
         if w.id.is_some_and(|id| !ids.contains(&id)) {
@@ -412,7 +445,11 @@ fn place(cx: &mut App) {
     let dock = super::host::size_on(super::host::active(cx), cx);
     let n = ids.len();
     let look = PopupLook::of(cx);
-    let size = window_size(n, &look);
+    let heights: Vec<f32> = {
+        let c = cards.read(cx);
+        c.slots.iter().map(|s| card_height(&look, c.rows_of(s))).collect()
+    };
+    let size = window_size(&heights, &look);
     let at = cx.try_global::<Settings>().map(|s| PopupPlace::from_setting(s.dock_popup_place)).unwrap_or_default();
     let vertical = super::host::vertical(cx);
     let stack = match at {
@@ -422,8 +459,8 @@ fn place(cx: &mut App) {
     };
     let mut rects = Vec::with_capacity(n);
     for (i, &id) in ids.iter().enumerate() {
-        let top = stack.top + dpx(card_top(at, i, n, look.card_h()), scale);
-        let rect = Rect::from_xywh(stack.left, top, stack.width(), dpx(look.card_h(), scale).min(stack.bottom - top).max(1));
+        let top = stack.top + dpx(card_top(at, i, &heights), scale);
+        let rect = Rect::from_xywh(stack.left, top, stack.width(), dpx(heights[i], scale).min(stack.bottom - top).max(1));
         let wins = &host_g(cx).wins;
         let k = match wins.iter().position(|w| w.id == Some(id)).or_else(|| wins.iter().position(|w| w.id.is_none())) {
             Some(k) => k,
@@ -485,8 +522,10 @@ fn choose_rule(aumid: String, rule: NotifRule, cx: &mut App) {
 // ---------------------------------------------------------------- the cards' state
 
 struct Slot {
-    toast: Toast,
-    /// When it was put on the screen (its time starts here).
+    card: Card,
+    /// When it came in (the fade-in runs from here; unlike `shown_at` it does not start again).
+    born: Instant,
+    /// When its time started: it came in, something joined it, or it was closed after being open.
     shown_at: Instant,
     paused_total: Duration,
     paused_since: Option<Instant>,
@@ -497,6 +536,13 @@ struct Slot {
 impl Slot {
     fn left(&self, now: Instant, life: Duration) -> Duration {
         remaining(self.shown_at, self.paused_total, self.paused_since, now, life)
+    }
+
+    /// Its time starts again (`paused`: the pointer is on the cards, so the new time starts paused too).
+    fn restart(&mut self, now: Instant, paused: bool) {
+        self.shown_at = now;
+        self.paused_total = Duration::ZERO;
+        self.paused_since = paused.then_some(now);
     }
 
     fn resume(&mut self, now: Instant) {
@@ -519,32 +565,55 @@ pub struct Cards {
     hover: Option<u32>,
     /// The card whose "more" menu is open: its rule buttons take the place of the body. It closes when the pointer leaves that card.
     menu: Option<u32>,
+    /// The cards that show their earlier notifications (they do not go by the clock).
+    expanded: Vec<u32>,
     icons: IconCache,
     ticker: Option<Task<()>>,
 }
 
 impl Cards {
     fn new() -> Self {
-        Cards { slots: Vec::new(), rects: Vec::new(), place: PopupPlace::default(), paused: false, hover: None, menu: None, icons: IconCache::default(), ticker: None }
+        Cards { slots: Vec::new(), rects: Vec::new(), place: PopupPlace::default(), paused: false, hover: None, menu: None, expanded: Vec::new(), icons: IconCache::default(), ticker: None }
     }
 
-    /// The queue's newest items (at most [`MAX_SHOWN`]) are the cards: new ones come in, ones that are gone fade out.
-    fn set_items(&mut self, items: &[Toast], cx: &mut Context<Self>) {
+    /// Whether a card shows its earlier notifications (it holds more than one and was opened).
+    fn is_open(&self, s: &Slot) -> bool {
+        s.card.earlier() > 0 && self.expanded.contains(&s.card.id)
+    }
+
+    /// How many earlier notifications a card's window has room for now.
+    fn rows_of(&self, s: &Slot) -> usize {
+        expanded_rows(s.card.earlier(), self.is_open(s))
+    }
+
+    /// The queue's newest cards (at most the user's maximum) are the cards: new ones come in, changed ones start their time again,
+    /// ones that are gone fade out.
+    fn set_items(&mut self, items: &[Card], cx: &mut Context<Self>) {
         let now = Instant::now();
         let animate = settings::animations();
         for s in self.slots.iter_mut().filter(|s| s.leaving.is_none()) {
-            if !items.iter().any(|t| t.id == s.toast.id) {
+            if !items.iter().any(|c| c.id == s.card.id) {
                 s.leaving = Some(now);
             }
         }
         if !animate {
             self.slots.retain(|s| s.leaving.is_none());
         }
-        for t in items {
-            if !self.slots.iter().any(|s| s.toast.id == t.id) {
-                self.slots.push(Slot { toast: t.clone(), shown_at: now, paused_total: Duration::ZERO, paused_since: self.paused.then_some(now), leaving: None });
+        let paused = self.paused;
+        for c in items {
+            match self.slots.iter_mut().find(|s| s.card.id == c.id) {
+                Some(s) if s.leaving.is_none() => {
+                    if s.card.rev != c.rev {
+                        s.card = c.clone();
+                        s.restart(now, paused);
+                    }
+                }
+                Some(_) => {}
+                None => self.slots.push(Slot { card: c.clone(), born: now, shown_at: now, paused_total: Duration::ZERO, paused_since: paused.then_some(now), leaving: None }),
             }
         }
+        let live: Vec<u32> = self.slots.iter().map(|s| s.card.id).collect();
+        self.expanded.retain(|id| live.contains(id));
         self.start_ticking(cx);
         cx.notify();
     }
@@ -576,7 +645,8 @@ impl Cards {
         let life = PopupLook::of(cx).life();
         let before = self.slots.len();
         self.slots.retain(|s| s.leaving.is_none_or(|at| now.saturating_duration_since(at).as_millis() < u128::from(LEAVE_MS)));
-        let due: Vec<u32> = self.slots.iter().filter(|s| s.leaving.is_none() && s.left(now, life).is_zero()).map(|s| s.toast.id).collect();
+        // (an open card stays until it is closed)
+        let due: Vec<u32> = self.slots.iter().filter(|s| s.leaving.is_none() && !self.is_open(s) && s.left(now, life).is_zero()).map(|s| s.card.id).collect();
         let changed = self.slots.len() != before;
         let empty = self.slots.is_empty();
         if empty {
@@ -584,10 +654,11 @@ impl Cards {
             self.hover = None;
             self.menu = None;
             self.paused = false;
+            self.expanded.clear();
         }
         // (a redraw only when something on the cards moves: the time line runs while not paused, a card comes in or goes, the pointer
         // went to another card; three windows redrawn every 16 ms for nothing made the hover stutter)
-        let moving = self.slots.iter().any(|s| s.leaving.is_some() || now.saturating_duration_since(s.shown_at).as_millis() < u128::from(ENTER_MS));
+        let moving = self.slots.iter().any(|s| s.leaving.is_some() || now.saturating_duration_since(s.born).as_millis() < u128::from(ENTER_MS));
         if !self.paused || moving || moved || changed {
             cx.notify();
         }
@@ -635,8 +706,24 @@ impl Cards {
         cx.notify();
     }
 
+    /// The arrow of a card that holds more than one notification: shows or hides the earlier ones. Closing starts the card's time again.
+    fn toggle_expand(&mut self, id: u32, cx: &mut Context<Self>) {
+        let paused = self.paused;
+        let Some(s) = self.slots.iter_mut().find(|s| s.card.id == id && s.leaving.is_none() && s.card.earlier() > 0) else { return };
+        if let Some(i) = self.expanded.iter().position(|e| *e == id) {
+            self.expanded.remove(i);
+            s.restart(Instant::now(), paused);
+        } else {
+            self.expanded.push(id);
+        }
+        cx.notify();
+        // (the window is as tall as the rows it shows: the stack is laid out again)
+        cx.defer(place);
+    }
+
+    /// The notification a card shows (its newest).
     fn toast_of(&self, id: u32) -> Option<&Toast> {
-        self.slots.iter().find(|s| s.toast.id == id && s.leaving.is_none()).map(|s| &s.toast)
+        self.slots.iter().find(|s| s.card.id == id && s.leaving.is_none()).map(|s| s.card.newest())
     }
 
     /// The card was clicked: its app is started (by its AUMID, as the bell does) and the card leaves.
@@ -785,12 +872,19 @@ impl Render for CardView {
         let k = look.k;
         // every size of the card follows the chosen card size
         let z = move |v: f32| px(v * k);
-        let (toast, born, left, leaving, hot, menu) = {
+        let (toast, earlier, open, born, left, leaving, hot, menu) = {
             let c = self.cards.read(cx);
-            let Some(s) = c.slots.iter().find(|s| s.toast.id == id) else { return root.into_any_element() };
+            let Some(s) = c.slots.iter().find(|s| s.card.id == id) else { return root.into_any_element() };
             let live = s.leaving.is_none();
-            (s.toast.clone(), s.shown_at, s.left(now, look.life()), s.leaving, c.hover == Some(id) && live, c.menu == Some(id) && live)
+            let open = c.is_open(s);
+            // (the earlier ones an open card shows: the oldest of them on top, the newest just above the card's own text)
+            let newest = s.card.newest();
+            let shown = expanded_rows(s.card.earlier(), open);
+            let before = &s.card.toasts[..s.card.toasts.len() - 1];
+            let lines: Vec<SharedString> = before[before.len() - shown..].iter().map(|t| SharedString::from(earlier_line(t, &newest.title))).collect();
+            (newest.clone(), (s.card.earlier(), lines), open, s.born, s.left(now, look.life()), s.leaving, c.hover == Some(id) && live, c.menu == Some(id) && live)
         };
+        let (earlier, earlier_lines) = earlier;
         let place = self.cards.read(cx).place;
         let (env_dark, accent, scale) = cx.try_global::<Env>().map_or((true, 0x0A84FF, 1.0), |e| (e.dark, e.accent, e.scale));
         // the island's colours: those that suit what is behind the glass, eased (as `host::frame_palette` gives the islands); a fixed
@@ -836,8 +930,8 @@ impl Render for CardView {
         let card_hot = pal.hover_fill().hsla();
         let bar = Tint::new(accent & 0xFF_FFFF, 0.85).hsla();
         let words = Words::current();
-        // (kept until closed: no time line)
-        let fraction = look.lifetime.map(|l| (left.as_secs_f32() / l.as_secs_f32()).clamp(0.0, 1.0));
+        // (kept until closed, or open: no time line)
+        let fraction = look.lifetime.filter(|_| !open).map(|l| (left.as_secs_f32() / l.as_secs_f32()).clamp(0.0, 1.0));
         let icon = APP_ICON * k;
         let picture = self.cards.update(cx, |c, cx| c.picture(&toast.app_id, &toast.app, placeholder, icon, scale, cx));
         let heading: SharedString = if toast.app.trim().is_empty() { super::notif_model::unknown_app(words).into() } else { toast.app.clone().into() };
@@ -881,7 +975,9 @@ impl Render for CardView {
                 .hover(move |s| s.bg(button_hot))
                 .child(Icon::new(icon).size(z(10.)).text_color(secondary))
         };
-        let menu_cards = self.cards.clone();
+        let (menu_cards, expand_cards) = (self.cards.clone(), self.cards.clone());
+        let expand_tip = (words.tr)(if open { "Önceki bildirimleri gizle" } else { "Önceki bildirimleri göster" });
+        let pill = Tint::new(accent & 0xFF_FFFF, 0.22).hsla();
         let radius = rf_win::dock::layout::radius();
         let (hover_cards, open_cards) = (self.cards.clone(), self.cards.clone());
         root.rounded(px(radius))
@@ -924,8 +1020,43 @@ impl Render for CardView {
                                     .items_center()
                                     .gap(z(6.))
                                     .h(z(18.))
-                                    .child(div().flex_1().min_w_0().truncate().text_size(z(13.)).font_weight(FontWeight::SEMIBOLD).child(toast.title.clone()))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(z(6.))
+                                            .child(div().min_w_0().truncate().text_size(z(13.)).font_weight(FontWeight::SEMIBOLD).child(toast.title.clone()))
+                                            // how many came before this one
+                                            .when(earlier > 0, |d| {
+                                                d.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .h(z(16.))
+                                                        .px(z(6.))
+                                                        .flex()
+                                                        .items_center()
+                                                        .rounded_full()
+                                                        .bg(pill)
+                                                        .text_size(z(10.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .child(format!("+{earlier}")),
+                                                )
+                                            }),
+                                    )
                                     .child(div().flex_shrink_0().text_size(z(11.)).text_color(secondary).child(when))
+                                    // the arrow of a conversation: opens and closes the earlier notifications (its own press, not the card's)
+                                    .when(earlier > 0, |d| {
+                                        d.child(
+                                            round("np-expand", if open { L::ChevronUp } else { L::ChevronDown }, open)
+                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(expand_tip).build(w, cx))
+                                                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    expand_cards.update(cx, |c, cx| c.toggle_expand(id, cx));
+                                                }),
+                                        )
+                                    })
                                     // "more" only under the pointer: it opens the rule buttons, which are never shown without it
                                     .when(hot, |d| {
                                         d.child(round("np-more", L::Ellipsis, menu).on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -939,6 +1070,8 @@ impl Render for CardView {
                                     })),
                             )
                             .child(div().h(z(15.)).truncate().text_size(z(11.)).text_color(secondary).child(heading))
+                            // the earlier notifications of an open card, one line each (the rows are what the window grew by: `ROW_H`)
+                            .children(earlier_lines.into_iter().map(|line| div().h(z(16.)).truncate().text_size(z(11.5)).text_color(secondary).child(line)))
                             // two lines of the body, or the rule buttons while the "more" menu is open
                             .when(!menu, |d| d.child(div().text_size(z(12.)).line_height(z(16.)).max_h(z(32.)).overflow_hidden().child(toast.body.clone())))
                             .when(menu, |d| {
@@ -1038,7 +1171,7 @@ mod tests {
     #[test]
     fn a_pause_that_began_before_the_card_counts_from_the_card() {
         let t0 = Instant::now();
-        let mut s = Slot { toast: toast(1, "a"), shown_at: at(t0, 1_000), paused_total: Duration::ZERO, paused_since: Some(at(t0, 500)), leaving: None };
+        let mut s = Slot { card: card(toast(1, "a")), born: t0, shown_at: at(t0, 1_000), paused_total: Duration::ZERO, paused_since: Some(at(t0, 500)), leaving: None };
         s.resume(at(t0, 2_000));
         assert_eq!(s.paused_total, Duration::from_millis(1_000), "from 1 s (its own start), not 0.5 s");
         assert!(s.paused_since.is_none());
@@ -1054,6 +1187,12 @@ mod tests {
         let half = progress(80, 160, true);
         assert!(half > 0.5 && half < 1.0, "eased out: more than half done at half the time ({half})");
         assert_eq!(progress(0, 160, false), 1.0, "no motion: done at once");
+    }
+
+    fn card(t: Toast) -> Card {
+        let mut c = Vec::new();
+        notif_popups::add(&mut c, vec![t], 1);
+        c.remove(0)
     }
 
     fn toast(id: u32, app_id: &str) -> Toast {
@@ -1073,7 +1212,7 @@ mod tests {
 
     #[test]
     fn the_cards_of_one_program_are_found_whatever_the_letter_case() {
-        let items = vec![toast(1, "A!A"), toast(2, "B!B"), toast(3, "a!a")];
+        let items = vec![card(toast(1, "A!A")), card(toast(2, "B!B")), card(toast(3, "a!a"))];
         assert_eq!(ids_of_app(&items, "A!A"), [1, 3]);
         assert!(ids_of_app(&items, "C!C").is_empty());
     }
@@ -1093,30 +1232,67 @@ mod tests {
     #[test]
     fn the_window_is_as_tall_as_its_cards_and_the_room_to_move() {
         let d = PopupLook::default();
-        assert_eq!(window_size(1, &d), (CARD_W, CARD_H));
+        assert_eq!(window_size(&[CARD_H], &d), (CARD_W, CARD_H));
         // (the newest card, the last slot: nearest the dock at the bottom, or on top in the top corner; both fill the window exactly)
-        let (n, h) = (3, window_size(3, &d).1);
-        assert_eq!(card_top(PopupPlace::Dock, n - 1, n, CARD_H) + CARD_H, h);
-        assert_eq!(card_top(PopupPlace::Dock, 0, n, CARD_H), 0.0);
-        assert_eq!(card_top(PopupPlace::TopRight, n - 1, n, CARD_H), 0.0);
-        assert_eq!(card_top(PopupPlace::TopRight, 0, n, CARD_H) + CARD_H, h);
+        let hs = [CARD_H; 3];
+        let (n, h) = (3, window_size(&hs, &d).1);
+        assert_eq!(card_top(PopupPlace::Dock, n - 1, &hs) + CARD_H, h);
+        assert_eq!(card_top(PopupPlace::Dock, 0, &hs), 0.0);
+        assert_eq!(card_top(PopupPlace::TopRight, n - 1, &hs), 0.0);
+        assert_eq!(card_top(PopupPlace::TopRight, 0, &hs) + CARD_H, h);
         // (a row coming in starts SHIFT away from the side it comes from: below at the dock, above in the top corner)
         assert_eq!(content_shift(PopupPlace::Dock, SHIFT), SHIFT);
         assert_eq!(content_shift(PopupPlace::TopRight, SHIFT), -SHIFT);
-        assert_eq!(window_size(3, &d).1, 3.0 * CARD_H + 2.0 * GAP);
+        assert_eq!(h, 3.0 * CARD_H + 2.0 * GAP);
         // (the cards do not touch: the next one starts a GAP below)
-        assert_eq!(card_top(PopupPlace::Dock, 1, n, CARD_H) - card_top(PopupPlace::Dock, 0, n, CARD_H), CARD_H + GAP);
-        assert_eq!(window_size(0, &d), window_size(1, &d));
+        assert_eq!(card_top(PopupPlace::Dock, 1, &hs) - card_top(PopupPlace::Dock, 0, &hs), CARD_H + GAP);
+        assert_eq!(window_size(&[], &d), window_size(&[CARD_H], &d));
         // (a bigger card: the stack grows with it, the gap stays)
         let big = PopupLook::from_values(5, 120, 0, 3);
-        assert_eq!(window_size(2, &big), (big.card_w(), 2.0 * big.card_h() + GAP));
+        assert_eq!(window_size(&[big.card_h(), big.card_h()], &big), (big.card_w(), 2.0 * big.card_h() + GAP));
         assert!(big.card_h() > CARD_H);
+    }
+
+    #[test]
+    fn an_open_card_is_taller_by_its_rows_and_the_stack_follows() {
+        let d = PopupLook::default();
+        // closed, or holding one: its own height; open: a row for each earlier one, at most MAX_EARLIER
+        assert_eq!(expanded_rows(3, false), 0);
+        assert_eq!(expanded_rows(0, true), 0);
+        assert_eq!(expanded_rows(3, true), 3);
+        assert_eq!(expanded_rows(40, true), MAX_EARLIER);
+        assert_eq!(card_height(&d, 0), CARD_H);
+        assert_eq!(card_height(&d, 3), CARD_H + 3.0 * ROW_H);
+        // an open card in the middle of three: the ones after it (below it at the dock) move by its rows, the ones before do not
+        let open = card_height(&d, 3);
+        let hs = [CARD_H, open, CARD_H];
+        assert_eq!(card_top(PopupPlace::Dock, 1, &hs), CARD_H + GAP);
+        assert_eq!(card_top(PopupPlace::Dock, 2, &hs), CARD_H + GAP + open + GAP);
+        assert_eq!(window_size(&hs, &d).1, card_top(PopupPlace::Dock, 2, &hs) + CARD_H, "the last card ends at the window's bottom");
+        // the top corner: the newest (last) card is on top, and the stack ends with the oldest
+        assert_eq!(card_top(PopupPlace::TopRight, 2, &hs), 0.0);
+        assert_eq!(card_top(PopupPlace::TopRight, 0, &hs) + hs[0], window_size(&hs, &d).1);
+        // a bigger card: the rows grow with it
+        let big = PopupLook::from_values(5, 120, 0, 3);
+        assert_eq!(card_height(&big, 2), big.card_h() + 2.0 * ROW_H * 1.2);
+    }
+
+    #[test]
+    fn an_earlier_line_is_the_body_and_the_title_leads_only_when_it_differs() {
+        let mut t = toast(1, "a");
+        t.title = "Ana".into();
+        t.body = " Chego em 10 min ".into();
+        assert_eq!(earlier_line(&t, "Ana"), "Chego em 10 min");
+        assert_eq!(earlier_line(&t, "Grupo"), "Ana: Chego em 10 min");
+        t.body = String::new();
+        assert_eq!(earlier_line(&t, "Ana"), "Ana");
+        assert_eq!(earlier_line(&t, "Grupo"), "Ana");
     }
 
     #[test]
     fn the_corners_keep_off_the_dock_and_the_edges() {
         let work = Rect::from_xywh(0, 0, 1920, 1040);
-        let size = window_size(1, &PopupLook::default());
+        let size = window_size(&[CARD_H], &PopupLook::default());
         let gap = rf_win::dock::layout::px(preview::icon_gap(1.0), 1.0);
         // a bottom dock: the bottom corner sits above its glass, the top one at the top edge, both EDGE from the right
         let glass = Rect::from_xywh(700, 980, 520, 56);

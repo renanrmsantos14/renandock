@@ -13,9 +13,16 @@
 //!
 //! THE QUEUE is a [`Global`]: the window (task 4) draws `cx.global::<PopupQueue>().items()` and redraws from
 //! `cx.observe_global::<PopupQueue>(..)`, which fires on every change made through this module's functions. It takes what it shows
-//! with [`dismiss`] / [`clear`]. The texts live here only while queued (at most [`QUEUE_CAP`]); they are never logged.
+//! with [`dismiss`] / [`clear`]. The texts live here only while queued (at most [`QUEUE_CAP`] cards); they are never logged.
+//!
+//! THE CARDS: the queue holds [`Card`]s, not notifications. A conversation is one card ([`group_key`]: the program plus the
+//! notification's group when the app gave one, else its title): a notification that arrives for a key that already has a card joins it
+//! (the card shows the newest and counts the earlier ones, and its time on the screen starts again, see [`Card::rev`]); one that the
+//! app swapped (same tag and group, which Windows stores as a row with a new `Id`) takes the place of the old one, so the count does
+//! not rise; one that has left Windows' list (taken back by the app, read elsewhere) leaves its card ([`prune`]), and a card with
+//! nothing left goes. The limits ([`QUEUE_CAP`], the user's maximum) count cards.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use gpui_kit::*;
 use rf_win::toasts::hint::FullRead;
@@ -23,7 +30,7 @@ use rf_win::toasts::{self, Toast};
 
 use crate::settings::{NotifRule, Settings, rule_for};
 
-/// The most pop-ups waiting to be drawn; the oldest are dropped (they are still in the bell).
+/// The most cards waiting to be drawn; the oldest are dropped (they are still in the bell).
 pub const QUEUE_CAP: usize = 20;
 
 /// What a rule means for the pop-up.
@@ -65,24 +72,126 @@ pub fn without_ignored(rules: &BTreeMap<String, NotifRule>, toasts: Vec<Toast>) 
     toasts.into_iter().filter(|t| rule_for(rules, &t.app_id) != NotifRule::Ignore).collect()
 }
 
-/// Adds to the queue, dropping the oldest above `cap`.
-pub fn push_capped(items: &mut Vec<Toast>, new: Vec<Toast>, cap: usize) {
-    items.extend(new);
-    if items.len() > cap {
-        items.drain(..items.len() - cap);
+/// The most notifications one card keeps (the older ones are let go; the count stops there).
+pub const CARD_KEEP: usize = 99;
+
+/// One pop-up card: a conversation. `toasts` are its notifications, oldest first; the card is never empty.
+#[derive(Clone)]
+pub struct Card {
+    /// Stable for the card's life (the id of the notification that made it): what the window and the clock are tied to.
+    pub id: u32,
+    key: String,
+    pub toasts: Vec<Toast>,
+    /// Goes up at every change of what the card holds (one more, one swapped, one gone): the window starts its time again.
+    pub rev: u32,
+}
+
+impl std::fmt::Debug for Card {
+    /// Ids and counts only (the key holds a title).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Card #{} ({} notifications, rev {})", self.id, self.toasts.len(), self.rev)
     }
 }
 
-/// The pop-ups waiting to be drawn, oldest first. Observe it with `cx.observe_global::<PopupQueue>`.
+impl Card {
+    fn new(t: Toast, key: String) -> Card {
+        Card { id: t.id, key, toasts: vec![t], rev: 0 }
+    }
+
+    /// The notification the card shows.
+    pub fn newest(&self) -> &Toast {
+        self.toasts.last().expect("a card is never empty")
+    }
+
+    /// How many notifications came before the newest (the `+N` of the card).
+    pub fn earlier(&self) -> usize {
+        self.toasts.len().saturating_sub(1)
+    }
+
+    fn touch(&mut self) {
+        self.rev = self.rev.wrapping_add(1);
+    }
+}
+
+/// What makes two notifications one conversation: the program (whatever the letter case) and the notification's group when the app
+/// gave one (a tag alone names one message, not a conversation), else its title.
+pub fn group_key(t: &Toast) -> String {
+    let which = match t.rich.as_deref() {
+        Some(r) if !r.group.trim().is_empty() => format!("g:{}", r.group),
+        _ => format!("t:{}", t.title),
+    };
+    format!("{}\u{1}{which}", t.app_id.to_lowercase())
+}
+
+/// `a` is the app swapping its own notification `b`: the same program, tag and group (the tag is not empty). Without the database's
+/// fields there is no way to know, and a notification is then a new one.
+fn same_slot(a: &Toast, b: &Toast) -> bool {
+    match (a.rich.as_deref(), b.rich.as_deref()) {
+        (Some(x), Some(y)) => !x.tag.is_empty() && x.tag == y.tag && x.group == y.group && a.app_id.eq_ignore_ascii_case(&b.app_id),
+        _ => false,
+    }
+}
+
+/// Puts `new` (in order of arrival) in the cards, then drops the oldest cards above `cap`.
+pub fn add(cards: &mut Vec<Card>, new: Vec<Toast>, cap: usize) {
+    for t in new {
+        let swapped = cards.iter().enumerate().find_map(|(ci, c)| c.toasts.iter().position(|old| same_slot(old, &t)).map(|ti| (ci, ti)));
+        if let Some((ci, ti)) = swapped {
+            // (in the old one's place: a progress bar that goes on updating does not move the stack)
+            cards[ci].toasts[ti] = t;
+            cards[ci].touch();
+            continue;
+        }
+        let key = group_key(&t);
+        match cards.iter().position(|c| c.key == key) {
+            Some(ci) => {
+                // (the card that has just heard something is the newest one)
+                let mut c = cards.remove(ci);
+                c.toasts.push(t);
+                if c.toasts.len() > CARD_KEEP {
+                    c.toasts.remove(0);
+                }
+                c.touch();
+                cards.push(c);
+            }
+            None => cards.push(Card::new(t, key)),
+        }
+    }
+    if cards.len() > cap {
+        cards.drain(..cards.len() - cap);
+    }
+}
+
+/// Some notification of the cards is not in `present` (the ids Windows' list has now).
+pub fn is_stale(cards: &[Card], present: &HashSet<u32>) -> bool {
+    cards.iter().flat_map(|c| c.toasts.iter()).any(|t| !present.contains(&t.id))
+}
+
+/// Takes out of the cards the notifications that are not in `present`; a card left empty goes. Returns whether anything changed.
+pub fn prune(cards: &mut Vec<Card>, present: &HashSet<u32>) -> bool {
+    let mut changed = false;
+    for c in cards.iter_mut() {
+        let before = c.toasts.len();
+        c.toasts.retain(|t| present.contains(&t.id));
+        if c.toasts.len() != before {
+            c.touch();
+            changed = true;
+        }
+    }
+    cards.retain(|c| !c.toasts.is_empty());
+    changed
+}
+
+/// The cards waiting to be drawn, oldest first. Observe it with `cx.observe_global::<PopupQueue>`.
 #[derive(Default)]
 pub struct PopupQueue {
-    items: Vec<Toast>,
+    items: Vec<Card>,
 }
 
 impl Global for PopupQueue {}
 
 impl PopupQueue {
-    pub fn items(&self) -> &[Toast] {
+    pub fn items(&self) -> &[Card] {
         &self.items
     }
 }
@@ -94,10 +203,10 @@ pub fn init(cx: &mut App) {
     }
 }
 
-/// The window drew this one away (time out, X, click): it leaves the queue.
+/// The window drew this card away (time out, X, click): it leaves the queue, with everything it held.
 pub fn dismiss(id: u32, cx: &mut App) {
-    if cx.has_global::<PopupQueue>() && cx.global::<PopupQueue>().items.iter().any(|t| t.id == id) {
-        cx.global_mut::<PopupQueue>().items.retain(|t| t.id != id);
+    if cx.has_global::<PopupQueue>() && cx.global::<PopupQueue>().items.iter().any(|c| c.id == id) {
+        cx.global_mut::<PopupQueue>().items.retain(|c| c.id != id);
     }
 }
 
@@ -113,7 +222,19 @@ fn enqueue(new: Vec<Toast>, cx: &mut App) {
         return;
     }
     init(cx);
-    push_capped(&mut cx.global_mut::<PopupQueue>().items, new, QUEUE_CAP);
+    add(&mut cx.global_mut::<PopupQueue>().items, new, QUEUE_CAP);
+}
+
+/// The notifications that left Windows' list leave their cards (`ids`: what the list holds now).
+fn prune_queue(ids: &[u32], cx: &mut App) {
+    if !cx.has_global::<PopupQueue>() {
+        return;
+    }
+    let present: HashSet<u32> = ids.iter().copied().collect();
+    // (checked first: touching the global tells the window, which should hear only of a real change)
+    if is_stale(&cx.global::<PopupQueue>().items, &present) {
+        prune(&mut cx.global_mut::<PopupQueue>().items, &present);
+    }
 }
 
 /// One read of the fast path arrived (on the UI thread, from `notif_state`).
@@ -123,6 +244,10 @@ pub fn handle(read: FullRead, cx: &mut App) {
     // (the full reads also run only for the count, while a program is ignored and the pop-ups are off: then nothing is silenced or shown)
     if !own {
         return;
+    }
+    // (an unreadable list is empty, not gone: it takes nothing off the screen)
+    if read.access.may_read() {
+        prune_queue(&read.ids, cx);
     }
     for t in &read.fresh {
         if !t.app_id.is_empty() {
@@ -198,12 +323,123 @@ mod tests {
         assert_eq!(ids, [2, 4], "case does not matter; the unnamed one stays");
     }
 
+    fn rich(tag: &str, group: &str) -> Option<Box<rf_win::toasts::store::Rich>> {
+        Some(Box::new(rf_win::toasts::store::Rich { tag: tag.into(), group: group.into(), ..Default::default() }))
+    }
+
+    fn titled(id: u32, app_id: &str, title: &str) -> Toast {
+        Toast { title: title.into(), ..toast(id, app_id) }
+    }
+
+    fn tagged(id: u32, title: &str, body: &str, tag: &str, group: &str) -> Toast {
+        Toast { title: title.into(), body: body.into(), rich: rich(tag, group), ..toast(id, "A!A") }
+    }
+
+    fn ids(cards: &[Card]) -> Vec<Vec<u32>> {
+        cards.iter().map(|c| c.toasts.iter().map(|t| t.id).collect()).collect()
+    }
+
+    fn present(ids: &[u32]) -> HashSet<u32> {
+        ids.iter().copied().collect()
+    }
+
     #[test]
-    fn the_queue_drops_the_oldest_above_the_cap() {
-        let mut q = vec![toast(1, "a"), toast(2, "a")];
-        push_capped(&mut q, vec![toast(3, "a"), toast(4, "a")], 3);
-        assert_eq!(q.iter().map(|t| t.id).collect::<Vec<_>>(), [2, 3, 4]);
-        push_capped(&mut q, vec![], 3);
-        assert_eq!(q.len(), 3);
+    fn four_of_one_title_are_one_card_that_counts_the_earlier_ones() {
+        let mut cards = Vec::new();
+        add(&mut cards, vec![titled(1, "A!A", "Ana"), titled(2, "A!A", "Ana"), titled(3, "a!a", "Ana")], 20);
+        let rev = cards[0].rev;
+        add(&mut cards, vec![titled(4, "A!A", "Ana")], 20);
+        assert_eq!(ids(&cards), [[1, 2, 3, 4]]);
+        assert_eq!(cards[0].id, 1, "the card keeps the id it was born with");
+        assert_eq!(cards[0].newest().id, 4);
+        assert_eq!(cards[0].earlier(), 3, "+3");
+        assert_ne!(cards[0].rev, rev, "its time starts again");
+    }
+
+    #[test]
+    fn another_title_program_or_group_is_another_card() {
+        let mut cards = Vec::new();
+        add(&mut cards, vec![titled(1, "A!A", "Ana"), titled(2, "A!A", "Bia"), titled(3, "B!B", "Ana")], 20);
+        assert_eq!(ids(&cards), [[1], [2], [3]]);
+        // the same group is one conversation whatever the title; a tag alone is not
+        let mut cards = Vec::new();
+        add(&mut cards, vec![tagged(1, "Ana", "a", "m1", "conversa"), tagged(2, "Ana (2)", "b", "m2", "conversa"), tagged(3, "Ana", "c", "m3", "")], 20);
+        assert_eq!(ids(&cards), [vec![1, 2], vec![3]]);
+        let mut cards = Vec::new();
+        add(&mut cards, vec![tagged(1, "Ana", "a", "m1", ""), tagged(2, "Ana", "b", "m2", "")], 20);
+        assert_eq!(ids(&cards), [[1, 2]], "no group: the title decides");
+    }
+
+    #[test]
+    fn a_card_that_hears_again_goes_to_the_newest_place() {
+        let mut cards = Vec::new();
+        add(&mut cards, vec![titled(1, "A!A", "Ana"), titled(2, "A!A", "Bia"), titled(3, "A!A", "Ana")], 20);
+        assert_eq!(ids(&cards), [vec![2], vec![1, 3]]);
+    }
+
+    #[test]
+    fn the_app_swapping_its_notification_replaces_it_without_raising_the_count() {
+        let mut cards = Vec::new();
+        add(&mut cards, vec![tagged(1, "Ana", "um", "c1", "g1"), tagged(2, "Ana", "dois", "c2", "g1")], 20);
+        let rev = cards[0].rev;
+        // the database gave the swapped notification a new Id (3), same tag and group as 1
+        add(&mut cards, vec![tagged(3, "Ana", "um (editado)", "c1", "g1")], 20);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(ids(&cards), [[3, 2]], "in the old one's place");
+        assert_eq!(cards[0].earlier(), 1, "the count did not rise");
+        assert_eq!(cards[0].toasts[0].body, "um (editado)");
+        assert_ne!(cards[0].rev, rev);
+    }
+
+    #[test]
+    fn without_the_database_a_notification_is_always_a_new_one() {
+        let mut cards = Vec::new();
+        add(&mut cards, vec![titled(1, "A!A", "Ana")], 20);
+        add(&mut cards, vec![titled(2, "A!A", "Ana")], 20);
+        assert_eq!(cards[0].earlier(), 1);
+        // a tag that is not the same program's: not a swap
+        let mut other = tagged(9, "Ana", "x", "c1", "g1");
+        other.app_id = "B!B".into();
+        add(&mut cards, vec![tagged(4, "Ana", "x", "c1", "g1"), other], 20);
+        assert_eq!(cards.len(), 3, "the card of 1 and 2, the one of 4 (a group), the other program's");
+    }
+
+    #[test]
+    fn a_notification_taken_back_leaves_its_card_and_the_empty_card_goes() {
+        let mut cards = Vec::new();
+        add(&mut cards, vec![titled(1, "A!A", "Ana"), titled(2, "A!A", "Ana"), titled(3, "A!A", "Ana"), titled(7, "A!A", "Bia")], 20);
+        assert!(!is_stale(&cards, &present(&[1, 2, 3, 7, 99])));
+        assert!(is_stale(&cards, &present(&[1, 2, 7])));
+        assert!(prune(&mut cards, &present(&[1, 2, 7])));
+        assert_eq!(ids(&cards), [vec![1, 2], vec![7]]);
+        assert_eq!(cards[0].earlier(), 1, "the count went down");
+        assert!(prune(&mut cards, &present(&[1, 2])));
+        assert_eq!(ids(&cards), [[1, 2]], "the empty card is gone");
+        assert!(!prune(&mut cards, &present(&[1, 2])), "nothing to do: nothing changed");
+        // the card's first notification may go: the card stays, with its id
+        assert!(prune(&mut cards, &present(&[2])));
+        assert_eq!((cards[0].id, cards[0].newest().id), (1, 2));
+        assert!(prune(&mut cards, &present(&[])));
+        assert!(cards.is_empty());
+    }
+
+    #[test]
+    fn the_limits_count_cards_not_notifications() {
+        let mut cards = Vec::new();
+        add(&mut cards, vec![titled(1, "A!A", "a"), titled(2, "A!A", "a"), titled(3, "A!A", "a"), titled(4, "A!A", "b"), titled(5, "A!A", "c")], 2);
+        assert_eq!(ids(&cards), [[4], [5]], "two cards stay: the oldest one went with everything it held");
+        add(&mut cards, vec![titled(6, "A!A", "c"), titled(7, "A!A", "c")], 2);
+        assert_eq!(ids(&cards), [vec![4], vec![5, 6, 7]], "more of a card on the screen is no new card");
+        add(&mut cards, vec![], 2);
+        assert_eq!(cards.len(), 2);
+    }
+
+    #[test]
+    fn a_card_keeps_at_most_card_keep_notifications() {
+        let mut cards = Vec::new();
+        let many: Vec<Toast> = (1..=(CARD_KEEP as u32 + 5)).map(|i| titled(i, "A!A", "Ana")).collect();
+        add(&mut cards, many, 20);
+        assert_eq!(cards[0].toasts.len(), CARD_KEEP);
+        assert_eq!(cards[0].newest().id, CARD_KEEP as u32 + 5);
     }
 }

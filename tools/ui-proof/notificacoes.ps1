@@ -160,6 +160,51 @@ $env:LOCALAPPDATA = "$env:OUT\sem-banco"; New-Item -ItemType Directory -Force $e
 $env:LOCALAPPDATA = $real; Remove-Item Env:RF_TOASTS_PROBE_FULL
 '--- sonda: sem o banco'; Get-Content "$env:OUT\toasts-probe-sem-banco.txt"
 
+# conversa agrupada: 4 notificações do mesmo app com o mesmo título viram um cartão com "+3" e a setinha ⌄; a setinha abre as anteriores
+# (a mais nova embaixo) e fecha de novo. Posições (px, escala 100% do runner) a partir do retângulo do cartão: linha do título a
+# 12 + 9 do topo; com o mouse em cima a linha tem, da direita para a esquerda, margem 14, x 18, vão 6, ⋯ 18, vão 6, setinha 18.
+Start-Sleep 7
+$base = Windows $d
+Toast 'Conversa agrupada' 'Mensagem 1 de 4'
+$c = Wait-Card $d $base 10
+foreach ($i in 2..4) { Start-Sleep -Milliseconds 800; Toast 'Conversa agrupada' "Mensagem $i de 4" }
+Start-Sleep -Milliseconds 1500
+Shot 'agrupado-recolhido'
+"agrupado, janelas: $(Windows $d)"
+$r = [W]::Rects($d.Id) | Where-Object { $base -notcontains ($_ -join ',') } | Select-Object -First 1
+if ($r) {
+  [W]::SetCursorPos([int](($r[0] + $r[2]) / 2), [int](($r[1] + $r[3]) / 2)) | Out-Null
+  Start-Sleep 1
+  [W]::Click($r[2] - 14 - 18 - 6 - 18 - 6 - 9, $r[1] + 12 + 9); Start-Sleep 1
+  Shot 'agrupado-expandido'
+  # (a janela cresceu: a linha do título subiu junto com o topo dela)
+  $r = [W]::Rects($d.Id) | Where-Object { $base -notcontains ($_ -join ',') } | Select-Object -First 1
+  "agrupado expandido, janelas: $(Windows $d)"
+  if ($r) {
+    [W]::Click($r[2] - 14 - 18 - 6 - 18 - 6 - 9, $r[1] + 12 + 9); Start-Sleep 1
+    Shot 'agrupado-recolhido-de-novo'
+  }
+  [W]::SetCursorPos(5, 5) | Out-Null
+}
+
+# a mesma tag e grupo trocam o texto no lugar (sem cartão novo nem "+1"); retirada pelo app (History.Remove) tira o cartão
+Start-Sleep 7
+$base = Windows $d
+Rich '<toast><visual><binding template="ToastGeneric"><text>Entrega 118</text><text>Motorista a caminho</text></binding></visual></toast>' 'entrega' 'pedidos'
+$c = Wait-Card $d $base 10
+Rich '<toast><visual><binding template="ToastGeneric"><text>Entrega 118</text><text>Motorista chegou ao local</text></binding></visual></toast>' 'entrega' 'pedidos'
+Shot 'atualizado-no-lugar'
+"atualizado, janelas: $(Windows $d)"
+$r = [W]::Rects($d.Id) | Where-Object { $base -notcontains ($_ -join ',') } | Select-Object -First 1
+# (o mouse em cima para o relógio do cartão: só a retirada pode tirá-lo agora)
+if ($r) { [W]::SetCursorPos([int](($r[0] + $r[2]) / 2), [int](($r[1] + $r[3]) / 2)) | Out-Null }
+Start-Sleep 1
+[Windows.UI.Notifications.ToastNotificationManager]::History.Remove('entrega', 'pedidos', $ps)
+Start-Sleep 4
+Shot 'retirada'
+"retirada, janelas: $(Windows $d)"
+[W]::SetCursorPos(5, 5) | Out-Null
+
 # estilo de pop-up aplicado fora do update: sem RefCell already borrowed ao criar o cartão
 # cada notificação sai num cartão de vidro separado, com o vidro das ilhas do dock
 foreach ($pl in $(if ($full) { 1, 2 } else { @() })) {

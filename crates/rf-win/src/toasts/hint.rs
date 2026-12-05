@@ -43,6 +43,9 @@ pub struct FullRead {
     pub access: Access,
     /// The program (AUMID) of every notification in the list, so the app can count them by its rules. No texts.
     pub apps: Vec<String>,
+    /// The id ([`Toast::id`]) of every notification in the list: one that is no longer here was taken back (by the app, or read on
+    /// another device), and its pop-up goes. Meaningful only when `access` may read (an unreadable list is empty, not gone).
+    pub ids: Vec<u32>,
     /// The notifications that are new since the last read, in order of arrival. Their texts live only as long as the app keeps them.
     pub fresh: Vec<Toast>,
 }
@@ -232,7 +235,8 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
                             };
                             log::debug!("notifications: full read, access {:?}, {} in the list, {} new", s.access, s.toasts.len(), fresh.len());
                             let apps = s.toasts.iter().map(|t| t.app_id.clone()).collect();
-                            on_full(FullRead { access: s.access, apps, fresh });
+                            let ids = s.toasts.iter().map(|t| t.id).collect();
+                            on_full(FullRead { access: s.access, apps, ids, fresh });
                         }
                     } else if let Some(c) = read(&mut last_read) {
                         tell(c, &mut last);
