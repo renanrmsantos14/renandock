@@ -129,10 +129,15 @@ pub fn poll(cx: &mut App) {
     cx.spawn(async move |cx| {
         let need_names = lock().names.is_none();
         // (the rules as the file has them: the dock process writes them too, see `settings::follow_notif_rules`)
-        let before = cx.update(|cx| cx.try_global::<Settings>().map(|s| s.notif_rules.clone()));
+        let before = cx.update(|cx| cx.try_global::<Settings>().map(|s| (s.notif_rules.clone(), s.notif_muted_until.clone())));
         let followed = cx.background_executor().spawn(async { Settings::load_followed() }).await;
+        // (the silences too: the dock writes them from a pop-up's menu)
         let rules_changed = match (before, followed) {
-            (Some(before), Some((fresh, file))) => cx.update(|cx| settings::follow_notif_rules(cx, &before, fresh, file)),
+            (Some((rules, muted)), Some((fresh, file))) => cx.update(|cx| {
+                let a = settings::follow_notif_rules(cx, &rules, fresh.clone(), file.clone());
+                let b = settings::follow_notif_muted(cx, &muted, fresh, file);
+                a || b
+            }),
             _ => false,
         };
         let (aumids, names, access) = cx
@@ -182,6 +187,7 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
     };
     let rows = build_rows(&s.notif_rules, &seen, &names);
     let secondary = p.text_secondary;
+    let now = settings::now_unix();
     let list: Vec<AnyElement> = rows
         .into_iter()
         .enumerate()
@@ -205,10 +211,13 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
             } else {
                 div().h(px(32.)).px_3().flex().items_center().rounded(crate::theme::RADIUS_SM).border_1().border_color(p.border).text_sm().child(label).into_any_element()
             };
+            // "muted until 15:30", small, beside the choice: the program's rule is what comes back when the silence is over
+            let muted = settings::muted_until(&s.notif_muted_until, &r.aumid, now).map(muted_label);
             h_flex()
                 .gap_4()
                 .items_center()
                 .child(div().flex_1().min_w_0().text_sm().overflow_hidden().text_ellipsis().whitespace_nowrap().child(r.name))
+                .when_some(muted, |d, label| d.child(div().flex_shrink_0().text_xs().text_color(secondary).child(label)))
                 .child(control)
                 .into_any_element()
         })
@@ -227,6 +236,13 @@ pub(crate) fn card(p: &Palette, s: &Settings, live: bool) -> Div {
                 .children(list),
         );
     shell(p).child(if live { inner } else { inner.opacity(0.55) })
+}
+
+/// "muted until HH:MM" (the PC's local time) for a silence that ends at the Unix time `until`.
+fn muted_label(until: i64) -> String {
+    use chrono::TimeZone as _;
+    let time = chrono::Local.timestamp_opt(until, 0).single().map_or_else(String::new, |d| d.format("%H:%M").to_string());
+    t!("{time} saatine kadar sessizde").replace("{time}", &time)
 }
 
 /// What the dock last saw of the permission to read notifications: when it is not granted, one line and the button to Windows' page

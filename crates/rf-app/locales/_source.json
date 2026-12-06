@@ -15465,5 +15465,59 @@
   "key": "Önceki bildirimleri gizle",
   "tr": "Önceki bildirimleri gizle",
   "en": "Hide earlier notifications"
+ },
+ {
+  "id": "0de526c1",
+  "key": "Kopyalandı",
+  "tr": "Kopyalandı",
+  "en": "Copied"
+ },
+ {
+  "id": "12d53856",
+  "key": "Diğer işlemler",
+  "tr": "Diğer işlemler",
+  "en": "More actions"
+ },
+ {
+  "id": "0098b489",
+  "key": "{app} uygulamasını 1 saat sessize al",
+  "tr": "{app} uygulamasını 1 saat sessize al",
+  "en": "Mute {app} for 1 h"
+ },
+ {
+  "id": "169efaa5",
+  "key": "Bu uygulama için yalnızca zil",
+  "tr": "Bu uygulama için yalnızca zil",
+  "en": "Bell only for this app"
+ },
+ {
+  "id": "c8012eef",
+  "key": "Bu uygulamayı yoksay",
+  "tr": "Bu uygulamayı yoksay",
+  "en": "Ignore this app"
+ },
+ {
+  "id": "fa3e05b4",
+  "key": "Tümünü kapat",
+  "tr": "Tümünü kapat",
+  "en": "Dismiss all"
+ },
+ {
+  "id": "168e378a",
+  "key": "{time} saatine kadar sessizde",
+  "tr": "{time} saatine kadar sessizde",
+  "en": "muted until {time}"
+ },
+ {
+  "id": "4c455a58",
+  "key": "1 saat ertele",
+  "tr": "1 saat ertele",
+  "en": "Snooze for 1 h"
+ },
+ {
+  "id": "986a8440",
+  "key": "{time} saatine kadar ertelendi",
+  "tr": "{time} saatine kadar ertelendi",
+  "en": "snoozed until {time}"
  }
 ]

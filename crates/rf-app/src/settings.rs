@@ -687,6 +687,49 @@ pub fn rule_for(rules: &BTreeMap<String, NotifRule>, aumid: &str) -> NotifRule {
         .unwrap_or(if rf_win::toasts::banners::is_default_exception(aumid) { NotifRule::Windows } else { NotifRule::Show })
 }
 
+/// How long "Silenciar por 1 h" on a pop-up lasts, seconds.
+pub const MUTE_SECS: i64 = 3600;
+
+/// The Unix time now, in seconds (0 if the clock is before 1970).
+pub fn now_unix() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// When the program's silence ends (Unix seconds), if it is silenced at `now` (AUMIDs compare without regard to case, as in
+/// [`rule_for`]). An entry whose time has passed is not a silence.
+pub fn muted_until(muted: &BTreeMap<String, i64>, aumid: &str, now: i64) -> Option<i64> {
+    muted
+        .get(aumid)
+        .or_else(|| muted.iter().find(|(k, _)| k.eq_ignore_ascii_case(aumid)).map(|(_, v)| v))
+        .copied()
+        .filter(|until| mute_holds(*until, now))
+}
+
+/// Whether a silence that ends at `until` holds at `now`: not over, and not further away than a silence can be (a clock that went
+/// back, or a file written by hand, must not silence a program for good).
+fn mute_holds(until: i64, now: i64) -> bool {
+    now < until && until <= now.saturating_add(MUTE_SECS)
+}
+
+/// Whether the program is silenced at `now`: until its time, its notifications go to the bell as with the "Bell only" rule, and then
+/// the program's own rule applies again.
+pub fn is_muted(muted: &BTreeMap<String, i64>, aumid: &str, now: i64) -> bool {
+    muted_until(muted, aumid, now).is_some()
+}
+
+/// `muted` with `aumid` silenced until `until`, replacing an entry of the same program written with other letter case.
+pub fn with_mute(muted: &mut BTreeMap<String, i64>, aumid: &str, until: i64) {
+    muted.retain(|k, _| !k.eq_ignore_ascii_case(aumid));
+    muted.insert(aumid.to_string(), until);
+}
+
+/// Takes out the silences that are over at `now` (and the ones too far away to be real: see [`mute_holds`]). Returns whether anything went.
+pub fn prune_muted(muted: &mut BTreeMap<String, i64>, now: i64) -> bool {
+    let before = muted.len();
+    muted.retain(|_, until| mute_holds(*until, now));
+    muted.len() != before
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -1226,6 +1269,10 @@ pub struct Settings {
     /// What the dock does with the notifications of each program, by AUMID (`NotifRule`). A program with no entry follows
     /// [`rule_for`]: Windows' pop-up for the default exceptions (calls, alarms), the dock's pop-up for the rest.
     pub notif_rules: BTreeMap<String, NotifRule>,
+    /// Programs silenced for a while from a pop-up's menu: AUMID -> the Unix time (seconds) the silence ends. A layer over
+    /// `notif_rules` (see [`is_muted`]): while it lasts the program's notifications go only to the bell; the entry is taken out once it
+    /// is over. Holds nothing but the AUMID and the time.
+    pub notif_muted_until: BTreeMap<String, i64>,
     /// Where the dock's own pop-ups show (`dock::notif_popup_view::PopupPlace`): 0 above the middle of the dock (the default), 1 the
     /// bottom right corner of the screen, 2 the top right corner.
     pub dock_popup_place: u8,
@@ -1650,6 +1697,7 @@ impl Default for Settings {
             dock_own_notifications: true,
             dock_own_popups: false,
             notif_rules: BTreeMap::new(),
+            notif_muted_until: BTreeMap::new(),
             dock_popup_place: 0,
             dock_popup_secs: 5,
             dock_popup_size: 100,
@@ -2237,6 +2285,22 @@ pub fn follow_notif_rules(cx: &mut App, before: &BTreeMap<String, NotifRule>, fr
         match file.get("notif_rules") {
             Some(v) => base.insert("notif_rules".into(), v.clone()),
             None => base.remove("notif_rules"),
+        };
+    }
+    true
+}
+
+/// [`follow_notif_rules`] for `notif_muted_until`: the dock process writes the silences, and the Settings page of this one shows them.
+pub fn follow_notif_muted(cx: &mut App, before: &BTreeMap<String, i64>, fresh: Settings, file: toml::Table) -> bool {
+    let mine = &cx.global::<Settings>().notif_muted_until;
+    if mine != before || *mine == fresh.notif_muted_until {
+        return false;
+    }
+    cx.global_mut::<Settings>().notif_muted_until = fresh.notif_muted_until;
+    if let Some(base) = BASELINE.lock().as_mut() {
+        match file.get("notif_muted_until") {
+            Some(v) => base.insert("notif_muted_until".into(), v.clone()),
+            None => base.remove("notif_muted_until"),
         };
     }
     true
@@ -2879,6 +2943,47 @@ dock_own_notifications = 3
         assert_eq!(rule_for(&r, "Contoso.App!App"), NotifRule::Ignore);
         assert_eq!(rule_for(&r, "contoso.app!app"), NotifRule::Ignore, "case does not matter");
         assert_eq!(rule_for(&r, "MSTeams_8wekyb3d8bbwe!MSTeams"), NotifRule::Show, "a saved rule beats the default exception");
+    }
+
+    #[test]
+    fn a_silence_lasts_until_its_time_and_the_app_is_found_whatever_the_letter_case() {
+        use super::{is_muted, muted_until, prune_muted, with_mute};
+        let mut m = std::collections::BTreeMap::new();
+        assert!(!is_muted(&m, "Contoso.App!App", 100), "no entry: not silenced");
+        with_mute(&mut m, "Contoso.App!App", 1_000);
+        assert!(is_muted(&m, "Contoso.App!App", 999), "before the time");
+        assert!(!is_muted(&m, "Contoso.App!App", 1_000), "at the time it is over");
+        assert!(!is_muted(&m, "Contoso.App!App", 5_000), "after it");
+        assert!(is_muted(&m, "contoso.app!APP", 500), "case does not matter");
+        assert!(!is_muted(&m, "Other!X", 500), "another program");
+        assert_eq!(muted_until(&m, "CONTOSO.APP!APP", 500), Some(1_000));
+        assert_eq!(muted_until(&m, "Contoso.App!App", 2_000), None);
+        // a new silence of the same program replaces the old one, written with whatever letter case
+        with_mute(&mut m, "contoso.app!app", 3_000);
+        assert_eq!(m.len(), 1);
+        assert_eq!(muted_until(&m, "Contoso.App!App", 2_000), Some(3_000));
+        // the ones that are over are cleaned; the others stay
+        with_mute(&mut m, "Old!A", 10);
+        assert!(prune_muted(&mut m, 2_000));
+        assert_eq!(m.keys().map(String::as_str).collect::<Vec<_>>(), ["contoso.app!app"]);
+        assert!(!prune_muted(&mut m, 2_000), "nothing more to clean");
+        // further away than a silence can be (the clock went back, the file was written by hand): not a silence, and cleaned
+        with_mute(&mut m, "Far!A", 2_000 + super::MUTE_SECS + 1);
+        assert!(!is_muted(&m, "Far!A", 2_000));
+        assert!(is_muted(&m, "Far!A", 2_001), "an hour away at most");
+        assert!(prune_muted(&mut m, 2_000));
+        assert!(!m.contains_key("Far!A"));
+    }
+
+    #[test]
+    fn silences_round_trip_and_a_file_from_before_has_none() {
+        let d = Settings::default();
+        assert!(d.notif_muted_until.is_empty());
+        assert!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().notif_muted_until.is_empty());
+        let mut on = Settings::default();
+        on.notif_muted_until.insert("Contoso.App!App".into(), 1_800_000_000);
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&on).unwrap()).unwrap();
+        assert_eq!(back.notif_muted_until, on.notif_muted_until);
     }
 
     /// The weather from the PC's position is a mode nobody gets without asking: off by default, off for a file from before it, and a
