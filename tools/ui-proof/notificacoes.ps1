@@ -216,6 +216,36 @@ Shot 'retirada'
 "retirada, janelas: $(Windows $d)"
 [W]::SetCursorPos(5, 5) | Out-Null
 
+# conteúdo rico no cartão (cenário 10): imagem em arquivo local vira miniatura à direita do texto; <progress> vira uma barra fina sob o
+# texto, que acompanha a troca no lugar (mesma tag e grupo). O PNG é gerado aqui, em pasta temporária; textos são dados de teste.
+Start-Sleep 7
+[W]::SetCursorPos(5, 5) | Out-Null
+$pasta = Join-Path ([System.IO.Path]::GetTempPath()) 'rf-prova-imagem'
+New-Item -ItemType Directory -Force $pasta | Out-Null
+$mini = Join-Path $pasta 'miniatura.png'
+$bmp = New-Object System.Drawing.Bitmap 64, 64
+$g = [System.Drawing.Graphics]::FromImage($bmp); $g.Clear([System.Drawing.Color]::SteelBlue)
+$g.FillEllipse([System.Drawing.Brushes]::Gold, 14, 14, 36, 36); $g.Dispose()
+$bmp.Save($mini, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+$srcMini = 'file:///' + ($mini -replace '\\', '/')
+$base = Windows $d
+Rich "<toast><visual><binding template=`"ToastGeneric`"><text>Carla Dias</text><text>Veja a foto que tirei agora</text><image src=`"$srcMini`"/></binding></visual></toast>" 'foto1' 'imagens'
+$c = Wait-Card $d $base 10
+Start-Sleep -Milliseconds 400
+Shot 'imagem-miniatura'
+"imagem, janelas: $(Windows $d)"
+Start-Sleep 7
+$base = Windows $d
+Rich '<toast><visual><binding template="ToastGeneric"><text>Baixando relatorio.zip</text><text>Em andamento</text><progress value="0.3" status="Baixando..."/></binding></visual></toast>' 'baixa' 'transferencias'
+$c = Wait-Card $d $base 10
+Start-Sleep -Milliseconds 300
+Shot 'progresso-30'
+"progresso 30, janelas: $(Windows $d)"
+Rich '<toast><visual><binding template="ToastGeneric"><text>Baixando relatorio.zip</text><text>Em andamento</text><progress value="0.8" status="Baixando..."/></binding></visual></toast>' 'baixa' 'transferencias'
+Shot 'progresso-80'
+"progresso 80, janelas: $(Windows $d)"
+Remove-Item -Recurse -Force $pasta -ErrorAction SilentlyContinue
+
 # cartão A: os ícones do canto só aparecem com o mouse em cima; copiar leva o código; o menu ⋯ silencia o app por 1 h (a regra do app
 # volta depois). Roda depois dos blocos do mesmo dock (o silenciamento é do PowerShell, que posta todos os testes) e termina com o dock
 # reiniciado em config limpa. O texto "Seu código é 482913" e o que o log mostra são dados de teste.
