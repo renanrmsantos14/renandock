@@ -259,9 +259,10 @@ pub(super) fn open_toast(t: &Toast) {
     activate::open(app, activation, launch);
 }
 
-/// The app's buttons a card shows when it is open (`activate::buttons`): the activator's counts only once it was found.
+/// The app's buttons a card shows when it is open (`activate::buttons`): those needing the app's activator or a scheme of its package
+/// count only once the look-up found them (memory only, never the disk).
 pub fn buttons_of(t: &Toast) -> Vec<Button> {
-    activate::buttons(t.rich.as_deref(), activate::known_activator(&t.app_id) == Some(true))
+    activate::buttons(t.rich.as_deref(), &activate::known(&t.app_id))
 }
 
 /// Whether a card can be opened: it holds earlier notifications or buttons of the app.
@@ -868,11 +869,11 @@ impl Cards {
         for (id, rev, paths) in checks {
             Self::check_thumb(id, rev, paths, cx);
         }
-        // (the app's activator, for the buttons that need it: looked for once per app, off this thread)
+        // (the app's activator and package schemes, for the buttons that need them: one look-up per app at a time, off this thread)
         let mut wanted: Vec<String> = Vec::new();
         for s in self.slots.iter().filter(|s| s.leaving.is_none()) {
             let t = s.card.newest();
-            if activate::wants_activator(t.rich.as_deref()) && activate::known_activator(&t.app_id).is_none() && !wanted.iter().any(|a| a.eq_ignore_ascii_case(&t.app_id)) {
+            if activate::wants_lookup(t.rich.as_deref()) && !wanted.iter().any(|a| a.eq_ignore_ascii_case(&t.app_id)) && activate::claim_lookup(&t.app_id) {
                 wanted.push(t.app_id.clone());
             }
         }
@@ -905,11 +906,15 @@ impl Cards {
         .detach();
     }
 
-    /// Looks for an app's COM activator on a background thread (the registry, the app's shortcut); once found, the cards of that app
-    /// may show their app buttons, so they are drawn and laid out again.
+    /// Looks the app up on a background thread (the registry, the app's shortcut, its package's manifest; claimed by
+    /// `activate::claim_lookup`); once something is found, the cards of that app may show their app buttons, so they are drawn and laid
+    /// out again.
     fn check_activator(aumid: String, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let found = cx.background_executor().spawn(async move { activate::find_activator(&aumid).is_some() }).await;
+            let found = cx.background_executor().spawn(async move { {
+                let k = activate::find(&aumid);
+                k.activator || !k.schemes.is_empty()
+            }).await;
             if found {
                 let _ = this.update(cx, |_, cx| {
                     cx.notify();
@@ -1078,18 +1083,28 @@ impl Cards {
     }
 
     /// The card was clicked: the notification is opened ([`open_toast`]: its conversation, else its app) and the card leaves.
+    /// A second click on the same card is ignored: it is marked leaving here, before the deferred dismiss.
     fn open(&mut self, id: u32, cx: &mut Context<Self>) {
         let Some(t) = self.toast_of(id) else { return };
         open_toast(t);
-        cx.defer(move |cx| notif_popups::dismiss(id, cx));
+        self.leave(id, cx);
     }
 
-    /// One of the app's buttons of an open card was pressed (`n`, of [`buttons_of`]): it is handed to the app and the card leaves, as
+    /// One of the app's buttons of an open card was pressed (the very button drawn): it is handed to the app and the card leaves, as
     /// after a click on it.
-    fn press(&mut self, id: u32, n: usize, cx: &mut Context<Self>) {
+    fn press(&mut self, id: u32, button: Button, cx: &mut Context<Self>) {
         let Some(t) = self.toast_of(id) else { return };
-        let Some(button) = buttons_of(t).into_iter().nth(n) else { return };
         activate::press(AppEntry { name: t.app.clone(), id: t.app_id.clone() }, button);
+        self.leave(id, cx);
+    }
+
+    /// Marks a card leaving now (no second opening) and dismisses it from the message loop.
+    fn leave(&mut self, id: u32, cx: &mut Context<Self>) {
+        if let Some(s) = self.slots.iter_mut().find(|s| s.card.id == id && s.leaving.is_none()) {
+            s.leaving = Some(Instant::now());
+        }
+        self.start_ticking(cx);
+        cx.notify();
         cx.defer(move |cx| notif_popups::dismiss(id, cx));
     }
 
@@ -1352,10 +1367,11 @@ impl Render for CardView {
                     .text_color(text)
                     .cursor_pointer()
                     .hover(move |s| s.bg(button_hot))
-                    .child(div().min_w_0().truncate().child(b.label))
+                    .child(div().min_w_0().truncate().child(b.label.clone()))
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         cx.stop_propagation();
-                        cards.update(cx, |c, cx| c.press(id, n, cx));
+                        let b = b.clone();
+                        cards.update(cx, |c, cx| c.press(id, b, cx));
                     })
             }))
         };
