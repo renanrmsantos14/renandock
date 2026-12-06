@@ -2,8 +2,8 @@
 
 - Nível: 2 (pedido amplo, várias superfícies: pop-up, sino, leitor; não cabe numa sessão)
 - Etapa: 5 de 7 Construir
-- Próximo passo: PR 5 (ativador de app empacotado e correções da revisão Opus da tarefa 6): CI, depois prova com Teams e Outlook no notebook · sozinho até o CI; a prova no notebook é com o Renan
-- Branch e PR: PR #27 (tarefas 1–2) e PR #28 (tarefas 3–4) mesclados em 05/12/2026 · PR #30 (tarefas 5 e 7) mesclado em 05/12/2026, com a lacuna "abrir pela tecla" aceita pelo Renan (card) · PR #31 (tarefa 6) mesclado pelo Renan em 06/12/2026, antes da revisão Opus · branch `t3/ux-notificacoes-pr5`
+- Próximo passo: prova com Teams e Outlook no notebook (ativador COM e vir para frente), depois merge do PR #32 · a prova no notebook é com o Renan
+- Branch e PR: PR #27 (tarefas 1–2) e PR #28 (tarefas 3–4) mesclados em 05/12/2026 · PR #30 (tarefas 5 e 7) mesclado em 05/12/2026, com a lacuna "abrir pela tecla" aceita pelo Renan (card) · PR #31 (tarefa 6) mesclado pelo Renan em 06/12/2026, antes da revisão Opus · PR #32 (rascunho, branch `t3/ux-notificacoes-pr5`): CI verde em `badeb9d8` (run 47682981797: `protocolo abriu: True`, `botao abriu: True`)
 - Protótipo: A (ícones no canto no hover; conversa recolhida mostra só a mais nova + contador). Arquivos em `prototipos/`; B e C descartados
 - Go: 05/12/2026 17:20 por Renan (card; os 4 PRs, tarefas 1–7)
 - PROD: não se aplica (app desktop; release automático no merge da `main`)
@@ -82,6 +82,8 @@ Ponto mais fraco: tarefa 6 depende de cada app e o banco não é documentado. Al
 - Revisão Opus da tarefa 6 (06/12/2026 14:35, feita depois do merge do #31), a corrigir no PR 5: lista de bloqueio de URI deixava passar `search:`, esquemas do Office e outros (vira lista de permissão); app ativado não vinha para frente (`CoAllowSetForegroundWindow`); ausência de ativador ficava no cache para sempre; buscas repetidas; índice de botão instável; clique duplo; threads sem limite; botão de fundo que falha abria o app. Até o PR 5 entrar, a `main` tem a lista de bloqueio.
 - Não verificável: `Activate` que devolve sucesso e o app ignora; fica como "aberto", sem queda.
 - Regra nova do Renan (06/12/2026): nenhuma janela de terminal visível; o app não cria processo para abrir notificação e o roteiro usa `wscript`.
+- PR #32, 06/12/2026 15:10: a prova de UI do `70fe6843` deu `botao abriu: False`. Causa: `find_info` pegava a trava do estado duas vezes quando o app já era conhecido (vinha das correções da revisão) e nunca voltava. Corrigido em `badeb9d8`, com teste (`find` duas vezes no mesmo app).
+- Item 9 da revisão (`buttons_of` a cada desenho) ficou de fora do PR #32.
 
 ## Retro
 -
