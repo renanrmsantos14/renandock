@@ -48,7 +48,6 @@ pub mod control;
 mod control_centre;
 mod corners;
 // the middle island's highlight while an app from the Start panel is dragged over it
-mod drop_hint;
 mod eject_view;
 mod empty;
 mod feedback;

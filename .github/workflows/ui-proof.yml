@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       cenarios:
-        description: 'Cenários separados por espaço (notificacoes directlook); vazio = pelo diff'
+        description: 'Cenários separados por espaço (notificacoes directlook menu-iniciar); vazio = pelo diff'
         required: false
         default: ''
       completo:
@@ -64,7 +64,8 @@ jobs:
             # (cada cenário pelas pastas e arquivos da sua área; o próprio roteiro mudou: roda também)
             echo "$changed" | grep -qE 'dock/notif|dock/banner_life|dock/popup_win|rf-win/src/toasts/|dock_page\.rs|settings_view\.rs|locales/|ui-proof/notificacoes' && list="$list notificacoes"
             echo "$changed" | grep -qE 'src/look/|rf-win/src/look/|workspace\.rs|archive_view\.rs|ui-proof/directlook' && list="$list directlook"
-            echo "$changed" | grep -qE 'ui-proof/common|workflows/ui-proof\.yml' && list="notificacoes directlook"
+            echo "$changed" | grep -qE 'dock/start|dock/panel|dock/grow|rf-win/src/dock/start|quick_search|calc\.rs|ui-proof/menu-iniciar' && list="$list menu-iniciar"
+            echo "$changed" | grep -qE 'ui-proof/common|workflows/ui-proof\.yml' && list="notificacoes directlook menu-iniciar"
           fi
           list=$(echo $list | tr ' ' '\n' | sort -u | tr '\n' ' ')
           echo "cenários: ${list:-nenhum}"

@@ -11,7 +11,7 @@
 //! TOP TO BOTTOM, in logical px of the panel's window (its origin is the grown glass's top left corner):
 //!
 //! * the header, `HEAD_H` = 60 px high: exactly the room the panel's field used to take (24 px of padding and the 36 px pill), so the
-//!   content below it has the height it always had and the page layout (`startpage::home_layout`) needs no new case. Its last pixel row
+//!   content below it has the height it always had and the sections' layout needs no new case. Its last pixel row
 //!   is the hairline;
 //! * `SECTION_GAP` (24 px) of room, then the content, down to the panel's own bottom edge;
 //! * the 8 px gap that is part of the glass, then the hairline over the island's row (the right island's panels have the same), then
@@ -26,7 +26,7 @@ use rf_win::dock::startpage as page;
 use super::plan;
 
 /// The header's height: the room the panel's field took at the top (the padding above the pill and the pill).
-pub const HEAD_H: f32 = page::TOP_PAD + page::SEARCH_H;
+pub const HEAD_H: f32 = 60.0;
 /// The account's picture, the gear's and the power button's side and picture, and the plate's radius (what the panel's own footer drew).
 pub const AVATAR: f32 = 28.0;
 pub const NAME_TEXT: f32 = 14.0;
@@ -307,7 +307,7 @@ mod tests {
             let (island, panel_rect, grown, unit) = setup(dpi, 1.0, 330.0);
             let l = layout(island, panel_rect, grown, unit, dpi, 0.0);
             let panel_h = panel_rect.height() as f32 / dpi;
-            let old = grow::height_with_own_row(panel_h) - (page::TOP_PAD + page::SEARCH_H) - page::SECTION_GAP - (page::DIVIDER_H + page::FOOTER_H);
+            let old = grow::height_with_own_row(panel_h) - HEAD_H - page::SECTION_GAP - (page::DIVIDER_H + page::GROWN_ROW_H);
             assert!((l.content[3] - old).abs() < 0.51, "{dpi}: {} against {old}", l.content[3]);
             // the page layout is worked out from the height the panel had, as it always was
             assert!((grow::height_with_own_row(panel_h) - 720.0).abs() < 0.51);
