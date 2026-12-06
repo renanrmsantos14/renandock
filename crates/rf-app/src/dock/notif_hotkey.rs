@@ -76,13 +76,17 @@ pub fn target(cards: &[Card], leaving: &[u32]) -> Option<u32> {
 /// shortcut would be taken from the other programs for nothing).
 fn wanted(s: &Settings) -> Option<String> {
     // (this runs in the dock process: the dock is on by being here, whatever the switch says)
-    let on = s.dock_own_notifications && s.dock_own_popups;
-    on.then(|| s.notif_hotkey.trim().to_ascii_lowercase()).filter(|k| !k.is_empty())
+    keys_if(s.dock_own_notifications && s.dock_own_popups, &s.notif_hotkey)
 }
 
 /// The quick search's shortcut while it is on.
 fn quick_keys(s: &Settings) -> Option<String> {
-    s.quick_search.then(|| s.quick_search_keys.trim().to_ascii_lowercase()).filter(|k| !k.is_empty())
+    keys_if(s.quick_search, &s.quick_search_keys)
+}
+
+/// `keys` trimmed and in lower case while `on`; `None` when off or empty.
+fn keys_if(on: bool, keys: &str) -> Option<String> {
+    on.then(|| keys.trim().to_ascii_lowercase()).filter(|k| !k.is_empty())
 }
 
 /// The shortcut held now (`None`: none) and why it does not work, if it doesn't.

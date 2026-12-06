@@ -435,6 +435,15 @@ foreach ($pg in 'dock', 'notifications') {
   $s = Start-Process $exe -ArgumentList "--settings=$pg" -NoNewWindow -PassThru -RedirectStandardError "$env:OUT\settings-$pg.log"
   Wait-Up $s 15
   Shot "07-configuracoes-$pg"
+  if ($pg -eq 'notifications') {
+    # o campo do atalho fica abaixo da dobra: rola a página até o fim
+    [W]::SetCursorPos(600, 400) | Out-Null
+    Start-Sleep -Milliseconds 200
+    1..12 | ForEach-Object { [W]::mouse_event(0x0800, 0, 0, [uint32]4294966936, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60 }
+    Start-Sleep -Milliseconds 500
+    Shot '07-configuracoes-notifications-fim'
+    [W]::SetCursorPos(5, 5) | Out-Null
+  }
   Stop-Process -Id $s.Id -Force -ErrorAction SilentlyContinue
 }
 
