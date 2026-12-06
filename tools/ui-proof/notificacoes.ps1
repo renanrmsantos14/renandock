@@ -14,6 +14,9 @@ using System; using System.Runtime.InteropServices; using System.Text; using Sys
 public static class W {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  // os atalhos globais (RegisterHotKey) também respondem a teclas sintéticas: desce na ordem dada e solta na ordem inversa
+  public static void Chord(byte[] vks) { foreach (var k in vks) keybd_event(k, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(120); for (int i = vks.Length - 1; i >= 0; i--) keybd_event(vks[i], 0, 2, UIntPtr.Zero); }
   public static void Click(int x, int y) { SetCursorPos(x, y); System.Threading.Thread.Sleep(120); mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   public delegate bool EnumProc(IntPtr h, IntPtr l);
@@ -216,6 +219,36 @@ Shot 'retirada'
 "retirada, janelas: $(Windows $d)"
 [W]::SetCursorPos(5, 5) | Out-Null
 
+# conteúdo rico no cartão (cenário 10): imagem em arquivo local vira miniatura à direita do texto; <progress> vira uma barra fina sob o
+# texto, que acompanha a troca no lugar (mesma tag e grupo). O PNG é gerado aqui, em pasta temporária; textos são dados de teste.
+Start-Sleep 7
+[W]::SetCursorPos(5, 5) | Out-Null
+$pasta = Join-Path ([System.IO.Path]::GetTempPath()) 'rf-prova-imagem'
+New-Item -ItemType Directory -Force $pasta | Out-Null
+$mini = Join-Path $pasta 'miniatura.png'
+$bmp = New-Object System.Drawing.Bitmap 64, 64
+$g = [System.Drawing.Graphics]::FromImage($bmp); $g.Clear([System.Drawing.Color]::SteelBlue)
+$g.FillEllipse([System.Drawing.Brushes]::Gold, 14, 14, 36, 36); $g.Dispose()
+$bmp.Save($mini, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+$srcMini = 'file:///' + ($mini -replace '\\', '/')
+$base = Windows $d
+Rich "<toast><visual><binding template=`"ToastGeneric`"><text>Carla Dias</text><text>Veja a foto que tirei agora</text><image src=`"$srcMini`"/></binding></visual></toast>" 'foto1' 'imagens'
+$c = Wait-Card $d $base 10
+Start-Sleep -Milliseconds 400
+Shot 'imagem-miniatura'
+"imagem, janelas: $(Windows $d)"
+Start-Sleep 7
+$base = Windows $d
+Rich '<toast><visual><binding template="ToastGeneric"><text>Baixando relatorio.zip</text><text>Em andamento</text><progress value="0.3" status="Baixando..."/></binding></visual></toast>' 'baixa' 'transferencias'
+$c = Wait-Card $d $base 10
+Start-Sleep -Milliseconds 300
+Shot 'progresso-30'
+"progresso 30, janelas: $(Windows $d)"
+Rich '<toast><visual><binding template="ToastGeneric"><text>Baixando relatorio.zip</text><text>Em andamento</text><progress value="0.8" status="Baixando..."/></binding></visual></toast>' 'baixa' 'transferencias'
+Shot 'progresso-80'
+"progresso 80, janelas: $(Windows $d)"
+Remove-Item -Recurse -Force $pasta -ErrorAction SilentlyContinue
+
 # cartão A: os ícones do canto só aparecem com o mouse em cima; copiar leva o código; o menu ⋯ silencia o app por 1 h (a regra do app
 # volta depois). Roda depois dos blocos do mesmo dock (o silenciamento é do PowerShell, que posta todos os testes) e termina com o dock
 # reiniciado em config limpa. O texto "Seu código é 482913" e o que o log mostra são dados de teste.
@@ -308,6 +341,37 @@ if ($r) {
 [W]::SetCursorPos(5, 5) | Out-Null
 Remove-Item Env:RENANDOCK_SNOOZE_SECS
 
+# atalho global (cenário 13): grava o atalho no settings.toml e reinicia o dock (ele também o acompanha sem reiniciar; o reinício só
+# garante o registro antes do toast). Só se prova o "dispensar" (Shift + atalho): o "abrir" abriria um app por cima dos outros prints.
+Stop-Dock
+@"
+language = "pt-BR"
+dock_own_notifications = true
+dock_own_popups = true
+notif_hotkey = "ctrl-alt-n"
+"@ | Set-Content -Encoding UTF8 "$env:RENANDOCK_CONFIG_DIR\settings.toml"
+$d = Dock; Wait-Up $d 12
+[W]::SetCursorPos(5, 5) | Out-Null
+$base = Windows $d
+Toast 'Atalho' 'Cartão para o atalho dispensar'
+$c = Wait-Card $d $base 10
+Start-Sleep -Milliseconds 800
+$r = [W]::Rects($d.Id) | Where-Object { $base -notcontains ($_ -join ',') } | Select-Object -First 1
+Shot 'atalho-cartao'
+if ($r) {
+  $antes = Windows $d
+  # Ctrl + Alt + Shift + N: a variante com Shift do atalho (VK: Ctrl 0x11, Alt 0x12, Shift 0x10, N 0x4E)
+  [W]::Chord([byte[]](0x11, 0x12, 0x10, 0x4E))
+  Start-Sleep 2
+  Shot 'atalho-dispensou'
+  $depois = Windows $d
+  "atalho dispensou: $(-not ($depois -contains ($r -join ',')))"
+  "atalho janelas antes: $(@($antes).Count) depois: $(@($depois).Count)"
+} else {
+  Shot 'atalho-dispensou'
+  "atalho dispensou: False (nenhum cartão apareceu)"
+}
+
 # estilo de pop-up aplicado fora do update: sem RefCell already borrowed ao criar o cartão
 # cada notificação sai num cartão de vidro separado, com o vidro das ilhas do dock
 foreach ($pl in $(if ($full) { 1, 2 } else { @() })) {
@@ -371,6 +435,15 @@ foreach ($pg in 'dock', 'notifications') {
   $s = Start-Process $exe -ArgumentList "--settings=$pg" -NoNewWindow -PassThru -RedirectStandardError "$env:OUT\settings-$pg.log"
   Wait-Up $s 15
   Shot "07-configuracoes-$pg"
+  if ($pg -eq 'notifications') {
+    # o campo do atalho fica abaixo da dobra: rola a página até o fim
+    [W]::SetCursorPos(600, 400) | Out-Null
+    Start-Sleep -Milliseconds 200
+    1..12 | ForEach-Object { [W]::mouse_event(0x0800, 0, 0, [uint32]4294966936, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60 }
+    Start-Sleep -Milliseconds 500
+    Shot '07-configuracoes-notifications-fim'
+    [W]::SetCursorPos(5, 5) | Out-Null
+  }
   Stop-Process -Id $s.Id -Force -ErrorAction SilentlyContinue
 }
 

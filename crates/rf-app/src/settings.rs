@@ -1273,6 +1273,9 @@ pub struct Settings {
     /// `notif_rules` (see [`is_muted`]): while it lasts the program's notifications go only to the bell; the entry is taken out once it
     /// is over. Holds nothing but the AUMID and the time.
     pub notif_muted_until: BTreeMap<String, i64>,
+    /// The global shortcut of the dock's pop-ups, in GPUI's syntax ("ctrl-alt-n"): it opens the newest card on the screen, and with Shift
+    /// added dismisses it (`dock::notif_hotkey`). Empty (the default): off, nothing is registered.
+    pub notif_hotkey: String,
     /// Where the dock's own pop-ups show (`dock::notif_popup_view::PopupPlace`): 0 above the middle of the dock (the default), 1 the
     /// bottom right corner of the screen, 2 the top right corner.
     pub dock_popup_place: u8,
@@ -1698,6 +1701,7 @@ impl Default for Settings {
             dock_own_popups: false,
             notif_rules: BTreeMap::new(),
             notif_muted_until: BTreeMap::new(),
+            notif_hotkey: String::new(),
             dock_popup_place: 0,
             dock_popup_secs: 5,
             dock_popup_size: 100,
@@ -2979,6 +2983,7 @@ dock_own_notifications = 3
     fn silences_round_trip_and_a_file_from_before_has_none() {
         let d = Settings::default();
         assert!(d.notif_muted_until.is_empty());
+        assert!(d.notif_hotkey.is_empty(), "the pop-ups' shortcut is off until asked for");
         assert!(Settings::parse_lenient("theme = \"dark\"\n").unwrap().notif_muted_until.is_empty());
         let mut on = Settings::default();
         on.notif_muted_until.insert("Contoso.App!App".into(), 1_800_000_000);

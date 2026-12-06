@@ -21,6 +21,11 @@
 //! go by the clock; closing it starts its time again, as does every notification that joins the card. The card's window is taller by
 //! the rows ([`card_height`]) and the stack is laid out again. The x hides the whole card.
 //!
+//! RICH CONTENT: a notification whose picture is a local file (see [`local_image_path`]; the web, packages and shares give none) shows
+//! it as a [`THUMB`] px square beside the body, which is as tall, so the card does not change. A `<progress>` with a number is a 4 px bar
+//! on its own track under the text (the window is taller by [`PROGRESS_H`], see [`card_height_with`]) that follows the app's updates;
+//! it is not the 2 px time line at the card's foot, which has no track.
+//!
 //! WHAT THE USER CHOSE (Settings → Notifications, [`PopupLook`]): how long a card stays (or until it is closed), how many show at
 //! once, the cards' size and their colours (the glass, or a solid light or dark card).
 //!
@@ -55,6 +60,7 @@
 //! WITH A FULL-SCREEN PROGRAM in front the queue is emptied instead of drawn (the notifications are in the bell).
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName as L;
@@ -100,6 +106,15 @@ const APP_ICON: f32 = 34.0;
 pub const MAX_EARLIER: usize = 5;
 /// The height one earlier notification adds to an open card: a 16 px line and the 1 px gap of the text column.
 const ROW_H: f32 = 17.0;
+/// What a card with a progress bar adds to its height: a 4 px bar and the 4 px above it.
+const PROGRESS_H: f32 = 8.0;
+/// The thumbnail of a notification's picture: a square at the right of the body (the body's two lines are 32 px, so the card's height
+/// does not change).
+const THUMB: f32 = 32.0;
+/// The biggest picture file a card loads (a bigger one is left out: the card is drawn often and the pop-up must stay light).
+const THUMB_MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// The biggest side, in pixels, of a picture a card loads: a small file can still decode to a huge bitmap (a 30000 x 30000 PNG).
+const THUMB_MAX_PX: u32 = 4096;
 /// The corner strip's buttons: how wide each is, the gap between them and the strip's own inner margin, logical px.
 const CORNER_BTN: f32 = 18.0;
 const CORNER_GAP: f32 = 4.0;
@@ -247,6 +262,90 @@ pub fn expanded_rows(earlier: usize, open: bool) -> usize {
 /// A card's height, logical px: its own, plus [`ROW_H`] for each earlier notification it shows.
 pub fn card_height(look: &PopupLook, rows: usize) -> f32 {
     look.card_h() + rows as f32 * ROW_H * look.k
+}
+
+/// A card's height with a progress bar (`bar`) under its text: [`card_height`] plus [`PROGRESS_H`].
+pub fn card_height_with(look: &PopupLook, rows: usize, bar: bool) -> f32 {
+    card_height(look, rows) + if bar { PROGRESS_H * look.k } else { 0.0 }
+}
+
+/// How much of the progress bar to draw, 0 to 1, from the database's thousandths. `None` (the bar is not drawn) when the value is not
+/// a number: `indeterminate` or a value the app binds to later.
+pub fn progress_fill(t: &Toast) -> Option<f32> {
+    t.rich.as_deref()?.progress.as_ref()?.permille.map(permille_fill)
+}
+
+/// Thousandths as a fraction, kept between 0 and 1.
+fn permille_fill(m: u16) -> f32 {
+    (f32::from(m) / 1000.0).clamp(0.0, 1.0)
+}
+
+/// The local file an image `src` of a toast names, or `None` for anything else (no file is looked at here). Only a Windows path with a
+/// drive: `file:///C:/a%20b/p.png` or `C:\a b\p.png`, with the extension of a picture. A share (`\\server\x`, `file://server/x`), a web
+/// address, `ms-appx:`, `ms-appdata:` and the rest give `None`: drawing a card must never reach for the network.
+pub fn local_image_path(src: &str) -> Option<PathBuf> {
+    let src = src.trim();
+    let drive = |s: &str| {
+        let b = s.as_bytes();
+        b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+    };
+    let path = if src.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:")) {
+        // (`file:///` and then the drive; `file://server/...` is a share and `file:////server/...` too)
+        let rest = src[5..].strip_prefix("///")?;
+        percent_decode(rest)?
+    } else {
+        src.to_string()
+    };
+    if !drive(&path) || path[2..].contains(':') {
+        return None;
+    }
+    let path = path.replace('/', "\\");
+    let ext = Path::new(&path).extension()?.to_str()?.to_ascii_lowercase();
+    ["png", "jpg", "jpeg", "gif", "bmp", "webp"].contains(&ext.as_str()).then(|| PathBuf::from(path))
+}
+
+/// `%XX` escapes decoded as UTF-8; `None` for a malformed escape or bytes that are not UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The local pictures a notification names, in order (a few at most): candidates only, nothing is looked at on the disk here.
+fn thumb_candidates(t: &Toast) -> Vec<PathBuf> {
+    t.rich.as_deref().map(|r| r.images.iter().filter_map(|i| local_image_path(&i.src)).take(4).collect()).unwrap_or_default()
+}
+
+/// Whether a picture of these dimensions and file size is light enough to be a thumbnail (the decoded bitmap is what costs memory).
+fn thumb_size_ok(width: u32, height: u32, bytes: u64) -> bool {
+    width > 0 && height > 0 && width <= THUMB_MAX_PX && height <= THUMB_MAX_PX && bytes <= THUMB_MAX_BYTES
+}
+
+/// Whether `p` (from [`local_image_path`]: it starts with a drive letter) is a picture the card may load: on a fixed local disk, a file,
+/// small, and with dimensions read from its header only. Touches the disk: call it off the UI thread.
+fn thumb_ok(p: &Path) -> bool {
+    // (`GetDriveTypeW` does not reach the network, so a mapped drive is refused before any file call)
+    let Some(letter) = p.to_str().and_then(|s| s.chars().next()) else { return false };
+    if !rf_win::drives::is_fixed_drive(letter) {
+        return false;
+    }
+    let Ok(meta) = std::fs::metadata(p) else { return false };
+    if !meta.is_file() || meta.len() > THUMB_MAX_BYTES {
+        return false;
+    }
+    let Ok((w, h)) = image::image_dimensions(p) else { return false };
+    thumb_size_ok(w, h, meta.len())
 }
 
 /// The line an earlier notification takes in an open card: its body, led by its title when that is not the title of the card (a
@@ -438,6 +537,20 @@ fn sync(cx: &mut App) {
         cx.update(sync_now);
     })
     .detach();
+}
+
+/// The pop-ups' global shortcut was pressed (`notif_hotkey`): the newest card on the screen is opened (as a click on it does) or, with
+/// Shift (`dismiss`), dismissed (as the X does). No card on the screen: nothing. Called from the message loop, never from inside an
+/// update of the cards.
+pub fn hotkey_press(dismiss: bool, cx: &mut App) {
+    let Some(cards) = cx.try_global::<PopupHost>().and_then(|h| h.cards.clone()) else { return };
+    let leaving = cards.read(cx).leaving_ids();
+    let Some(id) = super::notif_hotkey::target(&super::notif_hotkey::queue_cards(cx), &leaving) else { return };
+    if dismiss {
+        notif_popups::dismiss(id, cx);
+    } else {
+        cards.update(cx, |c, cx| c.open(id, cx));
+    }
 }
 
 /// The settings were read again: the cards on the screen are laid out anew (size, place, how many).
@@ -633,6 +746,8 @@ struct Slot {
     paused_since: Option<Instant>,
     /// Set when the queue no longer has it: it fades out and is then let go.
     leaving: Option<Instant>,
+    /// The newest notification's picture on disk, filled in by a background check once the card is on the screen (see [`thumb_ok`]).
+    thumb: Option<PathBuf>,
 }
 
 impl Slot {
@@ -687,7 +802,7 @@ impl Cards {
 
     /// A card's window height now, logical px: its rows, and the room of the "more" menu while that is open.
     fn height_of(&self, s: &Slot, look: &PopupLook) -> f32 {
-        card_height(look, self.rows_of(s)) + if self.menu == Some(s.card.id) && s.leaving.is_none() { menu_height(look) } else { 0.0 }
+        card_height_with(look, self.rows_of(s), progress_fill(s.card.newest()).is_some()) + if self.menu == Some(s.card.id) && s.leaving.is_none() { menu_height(look) } else { 0.0 }
     }
 
     /// How many earlier notifications a card's window has room for now.
@@ -709,23 +824,52 @@ impl Cards {
             self.slots.retain(|s| s.leaving.is_none());
         }
         let paused = self.paused;
+        // (the pictures to check once the loop is done: a card is born without its thumbnail)
+        let mut checks: Vec<(u32, u32, Vec<PathBuf>)> = Vec::new();
         for c in items {
             match self.slots.iter_mut().find(|s| s.card.id == c.id) {
                 Some(s) if s.leaving.is_none() => {
                     if s.card.rev != c.rev {
                         s.card = c.clone();
+                        s.thumb = None;
+                        checks.push((c.id, c.rev, thumb_candidates(c.newest())));
                         s.restart(now, paused);
                     }
                 }
                 Some(_) => {}
-                None => self.slots.push(Slot { card: c.clone(), born: now, shown_at: now, paused_total: Duration::ZERO, paused_since: paused.then_some(now), leaving: None }),
+                None => {
+                    self.slots.push(Slot { card: c.clone(), born: now, shown_at: now, paused_total: Duration::ZERO, paused_since: paused.then_some(now), leaving: None, thumb: None });
+                    checks.push((c.id, c.rev, thumb_candidates(c.newest())));
+                }
             }
+        }
+        for (id, rev, paths) in checks {
+            Self::check_thumb(id, rev, paths, cx);
         }
         // (a card back to one notification is closed: it does not open by itself when the next one arrives)
         let live: Vec<u32> = self.slots.iter().filter(|s| s.card.earlier() > 0).map(|s| s.card.id).collect();
         self.expanded.retain(|id| live.contains(id));
         self.start_ticking(cx);
         cx.notify();
+    }
+
+    /// Looks at the pictures on a background thread (a mapped drive or a link to a share can block for the network's timeout) and gives
+    /// the first good one to the card, if that card is still there and has not changed since (`rev`).
+    fn check_thumb(id: u32, rev: u32, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async move { paths.into_iter().find(|p| thumb_ok(p)) }).await;
+            let Some(path) = found else { return };
+            let _ = this.update(cx, |v, cx| {
+                if let Some(s) = v.slots.iter_mut().find(|s| s.card.id == id && s.card.rev == rev) {
+                    s.thumb = Some(path);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn start_ticking(&mut self, cx: &mut Context<Self>) {
@@ -873,6 +1017,11 @@ impl Cards {
         cx.notify();
         // (the window is as tall as the rows it shows: the stack is laid out again)
         cx.defer(place);
+    }
+
+    /// The cards that have left the queue and are fading out.
+    fn leaving_ids(&self) -> Vec<u32> {
+        self.slots.iter().filter(|s| s.leaving.is_some()).map(|s| s.card.id).collect()
     }
 
     /// The notification a card shows (its newest).
@@ -1026,7 +1175,7 @@ impl Render for CardView {
         let k = look.k;
         // every size of the card follows the chosen card size
         let z = move |v: f32| px(v * k);
-        let (toast, earlier, earlier_lines, open, born, left, leaving, hot, menu) = {
+        let (toast, thumb, earlier, earlier_lines, open, born, left, leaving, hot, menu) = {
             let c = self.cards.read(cx);
             let Some(s) = c.slots.iter().find(|s| s.card.id == id) else { return root.into_any_element() };
             let live = s.leaving.is_none();
@@ -1036,7 +1185,7 @@ impl Render for CardView {
             let shown = expanded_rows(s.card.earlier(), open);
             let before = &s.card.toasts[..s.card.toasts.len() - 1];
             let lines: Vec<SharedString> = before[before.len() - shown..].iter().map(|t| SharedString::from(earlier_line(t, &newest.title))).collect();
-            (newest.clone(), s.card.earlier(), lines, open, s.born, s.left(now, look.life()), s.leaving, c.hover == Some(id) && live, c.menu == Some(id) && live)
+            (newest.clone(), s.thumb.clone(), s.card.earlier(), lines, open, s.born, s.left(now, look.life()), s.leaving, c.hover == Some(id) && live, c.menu == Some(id) && live)
         };
         let place = self.cards.read(cx).place;
         let (env_dark, accent, scale) = cx.try_global::<Env>().map_or((true, 0x0A84FF, 1.0), |e| (e.dark, e.accent, e.scale));
@@ -1087,6 +1236,10 @@ impl Render for CardView {
         let fraction = look.lifetime.filter(|_| !open && !menu).map(|l| (left.as_secs_f32() / l.as_secs_f32()).clamp(0.0, 1.0));
         let icon = APP_ICON * k;
         let picture = self.cards.update(cx, |c, cx| c.picture(&toast.app_id, &toast.app, placeholder, icon, scale, cx));
+        // the progress bar of the notification (not the time line at the card's foot: that is 2 px and has no track)
+        let fill = progress_fill(&toast);
+        let track = pal.pressed_fill().hsla();
+        let round_thumb = toast.rich.as_deref().and_then(|r| r.images.first()).is_some_and(|i| i.crop == "circle");
         let heading: SharedString = if toast.app.trim().is_empty() { super::notif_model::unknown_app(words).into() } else { toast.app.clone().into() };
         let heading_line = heading.clone();
         let when: SharedString = (words.tr)("şimdi").into();
@@ -1292,8 +1445,41 @@ impl Render for CardView {
                                     .child(div().h(z(15.)).truncate().text_size(z(11.)).text_color(secondary).child(heading_line))
                                     // the earlier notifications of an open card, one line each (the rows are what the window grew by: `ROW_H`)
                                     .children(earlier_lines.into_iter().map(|line| div().h(z(16.)).truncate().text_size(z(11.5)).text_color(secondary).child(line)))
-                                    // two lines of the body
-                                    .child(div().text_size(z(12.)).line_height(z(16.)).max_h(z(32.)).overflow_hidden().child(toast.body.clone())),
+                                    // two lines of the body, with the notification's picture (a local file) beside them
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .gap(z(8.))
+                                            .child(div().flex_1().min_w_0().text_size(z(12.)).line_height(z(16.)).max_h(z(32.)).overflow_hidden().child(toast.body.clone()))
+                                            .when_some(thumb, |d, path| {
+                                                d.child(
+                                                    div()
+                                                        .size(z(THUMB))
+                                                        .flex_shrink_0()
+                                                        .overflow_hidden()
+                                                        .when(round_thumb, |d| d.rounded_full())
+                                                        .when(!round_thumb, |d| d.rounded(z(6.)))
+                                                        .bg(placeholder)
+                                                        .child(img(path).size_full().object_fit(ObjectFit::Cover)),
+                                                )
+                                            }),
+                                    )
+                                    // the progress bar: a 4 px bar on its own track, 4 px under the text (the window is taller by
+                                    // `PROGRESS_H` for it)
+                                    .when_some(fill, |d, fill| {
+                                        d.child(
+                                            div()
+                                                .mt(z(4.))
+                                                .w_full()
+                                                .h(z(4.))
+                                                .flex_shrink_0()
+                                                .rounded_full()
+                                                .bg(track)
+                                                .overflow_hidden()
+                                                .child(div().h_full().w(relative(fill)).rounded_full().bg(bar)),
+                                        )
+                                    }),
                             )
                             .when(hot, |d| d.child(corner)),
                     )
@@ -1392,7 +1578,7 @@ mod tests {
     #[test]
     fn a_pause_that_began_before_the_card_counts_from_the_card() {
         let t0 = Instant::now();
-        let mut s = Slot { card: card(toast(1, "a")), born: t0, shown_at: at(t0, 1_000), paused_total: Duration::ZERO, paused_since: Some(at(t0, 500)), leaving: None };
+        let mut s = Slot { card: card(toast(1, "a")), born: t0, shown_at: at(t0, 1_000), paused_total: Duration::ZERO, paused_since: Some(at(t0, 500)), leaving: None, thumb: None };
         s.resume(at(t0, 2_000));
         assert_eq!(s.paused_total, Duration::from_millis(1_000), "from 1 s (its own start), not 0.5 s");
         assert!(s.paused_since.is_none());
@@ -1525,6 +1711,105 @@ mod tests {
         // a bigger card: the rows grow with it
         let big = PopupLook::from_values(5, 120, 0, 3);
         assert_eq!(card_height(&big, 2), big.card_h() + 2.0 * ROW_H * 1.2);
+    }
+
+    fn path_of(src: &str) -> Option<String> {
+        local_image_path(src).map(|p| p.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn only_a_local_drive_path_with_a_picture_extension_is_a_thumbnail() {
+        // a file address, its spaces and accents decoded, and a plain path (either slash)
+        assert_eq!(path_of("file:///C:/Users/Ana/My%20Pics/foto.png").as_deref(), Some("C:\\Users\\Ana\\My Pics\\foto.png"));
+        assert_eq!(path_of("file:///C:/a/caf%C3%A9.JPG").as_deref(), Some("C:\\a\\caf\u{e9}.JPG"));
+        assert_eq!(path_of("FILE:///d:/x/y.webp").as_deref(), Some("d:\\x\\y.webp"));
+        assert_eq!(path_of("  C:\\Temp\\a b.gif ").as_deref(), Some("C:\\Temp\\a b.gif"));
+        assert_eq!(path_of("C:/Temp/a.bmp").as_deref(), Some("C:\\Temp\\a.bmp"));
+        for ext in ["png", "jpg", "jpeg", "gif", "bmp", "webp"] {
+            assert!(local_image_path(&format!("C:\\t\\p.{ext}")).is_some(), "{ext}");
+        }
+        // the web, a package, nothing: no picture (and no error)
+        assert_eq!(local_image_path("http://example.com/a.png"), None);
+        assert_eq!(local_image_path("https://example.com/a.png"), None);
+        assert_eq!(local_image_path("ms-appx:///Assets/a.png"), None);
+        assert_eq!(local_image_path("ms-appdata:///local/a.png"), None);
+        assert_eq!(local_image_path(""), None);
+        assert_eq!(local_image_path("   "), None);
+        assert_eq!(local_image_path("a.png"), None);
+        // not a picture's extension
+        assert_eq!(local_image_path("C:\\t\\a.txt"), None);
+        assert_eq!(local_image_path("C:\\t\\a.png.exe"), None);
+        assert_eq!(local_image_path("C:\\t\\png"), None);
+        // a share is never reached: the network is not opened to draw a card
+        assert_eq!(local_image_path("\\\\server\\share\\a.png"), None);
+        assert_eq!(local_image_path("//server/share/a.png"), None);
+        assert_eq!(local_image_path("file://server/share/a.png"), None);
+        assert_eq!(local_image_path("file:////server/share/a.png"), None);
+        assert_eq!(local_image_path("file:///%5C%5Cserver%5Cshare%5Ca.png"), None);
+        // a stream name or a broken escape
+        assert_eq!(local_image_path("C:\\t\\a.txt:b.png"), None);
+        assert_eq!(local_image_path("file:///C:/a%2.png"), None);
+        assert_eq!(local_image_path("file:///C:/a%FF.png"), None);
+    }
+
+    #[test]
+    fn device_paths_and_an_escaped_colon_are_not_thumbnails() {
+        // (the verbatim and device prefixes do not start with a drive letter)
+        assert_eq!(local_image_path("\\\\?\\C:\\a.png"), None);
+        assert_eq!(local_image_path("\\\\.\\C:\\a.png"), None);
+        // (an escaped colon is a stream name, decoded before the check)
+        assert_eq!(local_image_path("file:///C:/a%3Ab.png"), None);
+        // `..` is not resolved here: the path stays on its drive (Windows keeps `C:\..\..` at the root), and the drive is checked later
+        assert_eq!(local_image_path("C:\\..\\..\\x.png"), Some(PathBuf::from("C:\\..\\..\\x.png")));
+        // a NUL is not refused here: it comes out in the path and the file call fails on it (no file is touched by this function)
+        assert_eq!(local_image_path("file:///C:/a%00.png"), Some(PathBuf::from("C:\\a\0.png")));
+    }
+
+    #[test]
+    fn a_picture_is_light_by_its_pixels_and_its_bytes() {
+        assert!(thumb_size_ok(64, 64, 1_000));
+        assert!(thumb_size_ok(THUMB_MAX_PX, THUMB_MAX_PX, THUMB_MAX_BYTES));
+        assert!(!thumb_size_ok(THUMB_MAX_PX + 1, 10, 1_000));
+        assert!(!thumb_size_ok(10, THUMB_MAX_PX + 1, 1_000));
+        assert!(!thumb_size_ok(30_000, 30_000, 2_000), "a small file that decodes to a huge bitmap");
+        assert!(!thumb_size_ok(64, 64, THUMB_MAX_BYTES + 1));
+        assert!(!thumb_size_ok(0, 64, 1_000));
+        assert!(!thumb_size_ok(64, 0, 1_000));
+    }
+
+    #[test]
+    fn the_progress_bar_is_drawn_for_a_number_kept_between_zero_and_one() {
+        assert_eq!(permille_fill(0), 0.0);
+        assert_eq!(permille_fill(300), 0.3);
+        assert_eq!(permille_fill(1000), 1.0);
+        assert_eq!(permille_fill(5000), 1.0, "a value past the end stays at the end");
+        let with = |permille: Option<u16>| {
+            let mut t = toast(1, "a");
+            t.rich = Some(Box::new(rf_win::toasts::store::Rich { progress: Some(rf_win::toasts::store::Progress { permille, ..Default::default() }), ..Default::default() }));
+            t
+        };
+        assert_eq!(progress_fill(&with(Some(800))), Some(0.8));
+        // indeterminate, or a value the app binds later: no bar
+        assert_eq!(progress_fill(&with(None)), None);
+        // no progress, or no database row: no bar
+        assert_eq!(progress_fill(&toast(1, "a")), None);
+        let mut t = toast(1, "a");
+        t.rich = Some(Box::default());
+        assert_eq!(progress_fill(&t), None);
+    }
+
+    #[test]
+    fn a_progress_bar_makes_the_card_taller_by_its_own_height_and_a_picture_does_not() {
+        let d = PopupLook::default();
+        assert_eq!(card_height_with(&d, 0, false), CARD_H);
+        assert_eq!(card_height_with(&d, 0, true), CARD_H + PROGRESS_H);
+        assert_eq!(card_height_with(&d, 3, true), CARD_H + 3.0 * ROW_H + PROGRESS_H);
+        let big = PopupLook::from_values(5, 120, 0, 3);
+        assert_eq!(card_height_with(&big, 2, true), card_height(&big, 2) + PROGRESS_H * 1.2);
+        // (the picture sits beside the two lines of the body, which are as tall as it)
+        assert_eq!(THUMB, 2.0 * 16.0);
+        let hs = [card_height_with(&d, 0, true), CARD_H];
+        assert_eq!(card_top(PopupPlace::Dock, 1, &hs), hs[0] + GAP);
     }
 
     #[test]

@@ -1713,6 +1713,8 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     // the bell's dot follows its setting
     super::notif_state::sync(cx);
     super::banner_life::sync(cx);
+    // (the pop-ups' global shortcut follows its setting, and the settings of the pop-ups it needs)
+    super::notif_hotkey::sync(cx.global::<Settings>());
     // (the pop-ups on the screen follow their settings too: size, place, how many)
     super::notif_popup_view::refresh(cx);
     // (read by every island's next look at its backdrop)
@@ -1881,6 +1883,7 @@ pub fn shutdown(cx: &mut App) {
     // the pop-ups of Windows come back first of all: the session may be near its end
     super::banner_life::stop(cx);
     super::notif_popup_view::shutdown(cx);
+    super::notif_hotkey::stop();
     super::corners::stop(cx);
     super::bin_feed::stop(cx);
     let mut host = cx.remove_global::<Host>();
@@ -2070,6 +2073,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         super::notif_state::init(right.clone(), cx);
         super::banner_life::start(cx);
         super::notif_popup_view::start(cx);
+        super::notif_hotkey::init(cx);
         super::sysstate::start(right, cx);
     }
     let dark = env.dark;

@@ -15519,5 +15519,17 @@
   "key": "{time} saatine kadar ertelendi",
   "tr": "{time} saatine kadar ertelendi",
   "en": "snoozed until {time}"
+ },
+ {
+  "id": "8cb41898",
+  "key": "Bildirim kısayolu",
+  "tr": "Bildirim kısayolu",
+  "en": "Notification shortcut"
+ },
+ {
+  "id": "544ca4bd",
+  "key": "En yeni bildirimi açar; Shift ile kapatır (kısayolda Shift yoksa). Backspace temizler.",
+  "tr": "En yeni bildirimi açar; Shift ile kapatır (kısayolda Shift yoksa). Backspace temizler.",
+  "en": "Opens the newest notification; with Shift, dismisses it (only if the shortcut has no Shift). Backspace clears it."
  }
 ]
