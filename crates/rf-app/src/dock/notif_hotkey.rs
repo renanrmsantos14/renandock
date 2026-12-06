@@ -203,6 +203,8 @@ pub(super) fn queue_cards(cx: &App) -> Vec<Card> {
 mod tests {
     use super::*;
     use rf_win::toasts::Toast;
+    // (the glob above brings gpui's `test`: the tests here are plain ones)
+    use std::prelude::v1::test;
 
     fn toast(id: u32, app_id: &str, title: &str) -> Toast {
         Toast { id, app_id: app_id.into(), app: "App".into(), title: title.into(), body: String::new(), created: 0, rich: None }
