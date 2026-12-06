@@ -106,7 +106,8 @@ pub fn set_handler(f: impl Fn() + Send + 'static) {
     set_handler_for(SLOT_QUICK, f);
 }
 
-/// [`set_handler`] for another slot. A slot that does not exist is ignored.
+/// [`set_handler`] for another slot. A slot that does not exist is ignored. The handler runs with the handlers' lock held: it must not
+/// call `set_handler*`.
 pub fn set_handler_for(slot: usize, f: impl Fn() + Send + 'static) {
     if let Some(h) = hotkey().on_press.lock().get_mut(slot) {
         *h = Some(Box::new(f));

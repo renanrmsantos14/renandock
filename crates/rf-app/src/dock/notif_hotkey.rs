@@ -52,9 +52,18 @@ pub fn combos(keys: &str) -> Option<Combos> {
     Some(Combos { open, dismiss })
 }
 
-/// Whether two shortcuts, as the settings hold them, are the same.
+/// Whether two shortcuts, as the settings hold them, are the same: compared as the registration reads them ("alt-ctrl-n" is
+/// "ctrl-alt-n"). An empty or invalid one is the same as nothing.
 pub fn same_keys(a: &str, b: &str) -> bool {
-    !a.trim().is_empty() && a.trim().eq_ignore_ascii_case(b.trim())
+    match (hotkey::parse(a), hotkey::parse(b)) {
+        (Some((ma, ka)), Some((mb, kb))) => ma.0 == mb.0 && ka == kb,
+        _ => false,
+    }
+}
+
+/// The shortcuts the dock holds for the saved `keys` (the open one and its Shift one): what a probe would find taken.
+fn held_by_dock(keys: &str) -> Vec<String> {
+    combos(keys).map(|c| std::iter::once(c.open).chain(c.dismiss).collect()).unwrap_or_default()
 }
 
 /// The card a press acts on: the newest of the queue (oldest first) that is not on its way out. `leaving` are the ids of the cards
@@ -78,7 +87,8 @@ fn quick_keys(s: &Settings) -> Option<String> {
 
 /// The shortcut held now (`None`: none) and why it does not work, if it doesn't.
 struct State {
-    held: Option<Option<String>>,
+    /// The notification shortcut and the quick search's one it was registered against (the clash check depends on both).
+    held: Option<(Option<String>, Option<String>)>,
     problem: Option<HotkeyError>,
 }
 
@@ -123,18 +133,21 @@ fn register(want: Option<&str>, quick: Option<&str>) -> Result<(), HotkeyError> 
 /// The settings were read: holds the configured shortcut (or none). Waits for the hotkey thread, a few microseconds.
 pub fn sync(s: &Settings) {
     let want = wanted(s);
+    let quick = quick_keys(s);
     let mut st = state();
-    // (a shortcut another program held is tried again: it may have let it go)
-    if st.held.as_ref() == Some(&want) && st.problem.is_none() {
+    // (a shortcut another program held is tried again: it may have let it go; the quick search taking the same keys is a change too)
+    let now = (want, quick);
+    if st.held.as_ref() == Some(&now) && st.problem.is_none() {
         return;
     }
-    let r = register(want.as_deref(), quick_keys(s).as_deref());
+    let (want, quick) = now;
+    let r = register(want.as_deref(), quick.as_deref());
     if let Err(e) = &r {
         // (the shortcut is the user's own setting, not a notification's text: it may be named)
         log::warn!("notification shortcut {want:?}: {e:?}");
     }
     st.problem = r.err();
-    st.held = Some(want);
+    st.held = Some((want, quick));
 }
 
 /// Gives the shortcuts back (the dock ends).
@@ -142,7 +155,7 @@ pub fn stop() {
     let mut st = state();
     let _ = hotkey::set_for(SLOT_NOTIF_OPEN, None);
     let _ = hotkey::set_for(SLOT_NOTIF_DISMISS, None);
-    st.held = Some(None);
+    st.held = Some((None, None));
     st.problem = None;
 }
 
@@ -176,20 +189,23 @@ pub fn chosen(keys: String, cx: &mut App) {
     // (the same shortcut as the one saved is the dock's own: trying it here would only find it taken)
     if !same_keys(&keys, &s.notif_hotkey) {
         let quick = quick_keys(s);
-        state().problem = try_keys(&keys, quick.as_deref()).err();
+        let held = held_by_dock(&s.notif_hotkey);
+        state().problem = try_keys(&keys, quick.as_deref(), &held).err();
     }
     settings::update(cx, |s| s.notif_hotkey = keys);
 }
 
-/// Whether `keys` could be registered now, without keeping it.
-fn try_keys(keys: &str, quick: Option<&str>) -> Result<(), HotkeyError> {
+/// Whether `keys` could be registered now, without keeping it. A shortcut in `held` (the dock's own, from the saved setting) is not
+/// probed: the dock holds it, so the probe would find it taken.
+fn try_keys(keys: &str, quick: Option<&str>, held: &[String]) -> Result<(), HotkeyError> {
     let Some(c) = combos(keys) else { return Ok(()) };
     if quick.is_some_and(|q| same_keys(q, keys)) {
         return Err(HotkeyError::Taken);
     }
-    hotkey::probe(&c.open)?;
+    let free = |k: &str| if held.iter().any(|h| same_keys(h, k)) { Ok(()) } else { hotkey::probe(k) };
+    free(&c.open)?;
     match c.dismiss.as_deref() {
-        Some(d) => hotkey::probe(d),
+        Some(d) => free(d),
         None => Ok(()),
     }
 }
@@ -237,9 +253,30 @@ mod tests {
         assert!(same_keys("alt-space", "Alt-Space "));
         assert!(!same_keys("alt-space", "alt-n"));
         assert!(!same_keys("", ""), "two empty shortcuts are not a clash");
-        assert_eq!(try_keys("alt-space", Some("alt-space")), Err(HotkeyError::Taken));
-        assert_eq!(try_keys("", Some("alt-space")), Ok(()));
-        assert_eq!(try_keys("n", None), Err(HotkeyError::Invalid));
+        assert_eq!(try_keys("alt-space", Some("alt-space"), &[]), Err(HotkeyError::Taken));
+        assert_eq!(try_keys("", Some("alt-space"), &[]), Ok(()));
+        assert_eq!(try_keys("n", None, &[]), Err(HotkeyError::Invalid));
+    }
+
+    #[test]
+    fn the_same_keys_in_another_order_are_the_same_shortcut() {
+        assert!(same_keys("alt-ctrl-n", "ctrl-alt-n"));
+        assert!(same_keys("Shift-Ctrl-K", " ctrl-shift-k "));
+        assert!(!same_keys("ctrl-alt-n", "ctrl-alt-m"));
+        assert!(!same_keys("ctrl-n", "ctrl-alt-n"));
+        assert!(!same_keys("n", "n"), "no modifier: not a shortcut");
+        assert!(!same_keys("", ""));
+    }
+
+    #[test]
+    fn the_dismiss_variant_of_the_saved_shortcut_is_not_probed() {
+        let held = held_by_dock("ctrl-alt-n");
+        assert_eq!(held, vec!["ctrl-alt-n".to_string(), "ctrl-alt-shift-n".to_string()]);
+        // choosing the Shift variant: both of its keys are the dock's own (nothing to probe)
+        assert_eq!(try_keys("ctrl-alt-shift-n", None, &held), Ok(()));
+        // and the order of the modifiers does not matter
+        assert_eq!(try_keys("shift-alt-ctrl-n", None, &held), Ok(()));
+        assert!(held_by_dock("").is_empty());
     }
 
     #[test]

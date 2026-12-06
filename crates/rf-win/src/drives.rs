@@ -105,6 +105,18 @@ pub fn letter_present(letter: char) -> bool {
     l.is_ascii_uppercase() && unsafe { GetLogicalDrives() } & (1 << (l as u32 - 'A' as u32)) != 0
 }
 
+/// Whether drive letter `letter` is a fixed local disk (`DRIVE_FIXED`). The call reads the drive's type from the system's table and
+/// never touches the network, so it is safe on the UI thread; a mapped network drive, a removable one or a missing one give `false`.
+pub fn is_fixed_drive(letter: char) -> bool {
+    let l = letter.to_ascii_uppercase();
+    if !l.is_ascii_uppercase() {
+        return false;
+    }
+    let root = wide(format!("{l}:\\"));
+    // DRIVE_FIXED
+    unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == 3 }
+}
+
 /// Lists drive letters. Volume info can stall on disconnected network / empty optical drives,
 /// so call this off the UI thread.
 pub fn list_drives() -> Vec<Drive> {

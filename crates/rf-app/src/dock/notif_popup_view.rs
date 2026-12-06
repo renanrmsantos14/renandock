@@ -113,6 +113,8 @@ const PROGRESS_H: f32 = 8.0;
 const THUMB: f32 = 32.0;
 /// The biggest picture file a card loads (a bigger one is left out: the card is drawn often and the pop-up must stay light).
 const THUMB_MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// The biggest side, in pixels, of a picture a card loads: a small file can still decode to a huge bitmap (a 30000 x 30000 PNG).
+const THUMB_MAX_PX: u32 = 4096;
 /// The corner strip's buttons: how wide each is, the gap between them and the strip's own inner margin, logical px.
 const CORNER_BTN: f32 = 18.0;
 const CORNER_GAP: f32 = 4.0;
@@ -320,10 +322,30 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// The picture a card shows as its thumbnail: the first image of the notification that is a local file that exists (and is not huge).
-/// Reads the disk (one `stat`): called when the card changes, not every frame.
-fn thumb_of(t: &Toast) -> Option<PathBuf> {
-    t.rich.as_deref()?.images.iter().filter_map(|i| local_image_path(&i.src)).find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() <= THUMB_MAX_BYTES))
+/// The local pictures a notification names, in order (a few at most): candidates only, nothing is looked at on the disk here.
+fn thumb_candidates(t: &Toast) -> Vec<PathBuf> {
+    t.rich.as_deref().map(|r| r.images.iter().filter_map(|i| local_image_path(&i.src)).take(4).collect()).unwrap_or_default()
+}
+
+/// Whether a picture of these dimensions and file size is light enough to be a thumbnail (the decoded bitmap is what costs memory).
+fn thumb_size_ok(width: u32, height: u32, bytes: u64) -> bool {
+    width > 0 && height > 0 && width <= THUMB_MAX_PX && height <= THUMB_MAX_PX && bytes <= THUMB_MAX_BYTES
+}
+
+/// Whether `p` (from [`local_image_path`]: it starts with a drive letter) is a picture the card may load: on a fixed local disk, a file,
+/// small, and with dimensions read from its header only. Touches the disk: call it off the UI thread.
+fn thumb_ok(p: &Path) -> bool {
+    // (`GetDriveTypeW` does not reach the network, so a mapped drive is refused before any file call)
+    let Some(letter) = p.to_str().and_then(|s| s.chars().next()) else { return false };
+    if !rf_win::drives::is_fixed_drive(letter) {
+        return false;
+    }
+    let Ok(meta) = std::fs::metadata(p) else { return false };
+    if !meta.is_file() || meta.len() > THUMB_MAX_BYTES {
+        return false;
+    }
+    let Ok((w, h)) = image::image_dimensions(p) else { return false };
+    thumb_size_ok(w, h, meta.len())
 }
 
 /// The line an earlier notification takes in an open card: its body, led by its title when that is not the title of the card (a
@@ -724,7 +746,7 @@ struct Slot {
     paused_since: Option<Instant>,
     /// Set when the queue no longer has it: it fades out and is then let go.
     leaving: Option<Instant>,
-    /// The newest notification's picture on disk, looked for when the card changes (see [`thumb_of`]).
+    /// The newest notification's picture on disk, filled in by a background check once the card is on the screen (see [`thumb_ok`]).
     thumb: Option<PathBuf>,
 }
 
@@ -802,24 +824,52 @@ impl Cards {
             self.slots.retain(|s| s.leaving.is_none());
         }
         let paused = self.paused;
+        // (the pictures to check once the loop is done: a card is born without its thumbnail)
+        let mut checks: Vec<(u32, u32, Vec<PathBuf>)> = Vec::new();
         for c in items {
             match self.slots.iter_mut().find(|s| s.card.id == c.id) {
                 Some(s) if s.leaving.is_none() => {
                     if s.card.rev != c.rev {
                         s.card = c.clone();
-                        s.thumb = thumb_of(c.newest());
+                        s.thumb = None;
+                        checks.push((c.id, c.rev, thumb_candidates(c.newest())));
                         s.restart(now, paused);
                     }
                 }
                 Some(_) => {}
-                None => self.slots.push(Slot { card: c.clone(), born: now, shown_at: now, paused_total: Duration::ZERO, paused_since: paused.then_some(now), leaving: None, thumb: thumb_of(c.newest()) }),
+                None => {
+                    self.slots.push(Slot { card: c.clone(), born: now, shown_at: now, paused_total: Duration::ZERO, paused_since: paused.then_some(now), leaving: None, thumb: None });
+                    checks.push((c.id, c.rev, thumb_candidates(c.newest())));
+                }
             }
+        }
+        for (id, rev, paths) in checks {
+            Self::check_thumb(id, rev, paths, cx);
         }
         // (a card back to one notification is closed: it does not open by itself when the next one arrives)
         let live: Vec<u32> = self.slots.iter().filter(|s| s.card.earlier() > 0).map(|s| s.card.id).collect();
         self.expanded.retain(|id| live.contains(id));
         self.start_ticking(cx);
         cx.notify();
+    }
+
+    /// Looks at the pictures on a background thread (a mapped drive or a link to a share can block for the network's timeout) and gives
+    /// the first good one to the card, if that card is still there and has not changed since (`rev`).
+    fn check_thumb(id: u32, rev: u32, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async move { paths.into_iter().find(|p| thumb_ok(p)) }).await;
+            let Some(path) = found else { return };
+            let _ = this.update(cx, |v, cx| {
+                if let Some(s) = v.slots.iter_mut().find(|s| s.card.id == id && s.card.rev == rev) {
+                    s.thumb = Some(path);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn start_ticking(&mut self, cx: &mut Context<Self>) {
@@ -1700,6 +1750,31 @@ mod tests {
         assert_eq!(local_image_path("C:\\t\\a.txt:b.png"), None);
         assert_eq!(local_image_path("file:///C:/a%2.png"), None);
         assert_eq!(local_image_path("file:///C:/a%FF.png"), None);
+    }
+
+    #[test]
+    fn device_paths_and_an_escaped_colon_are_not_thumbnails() {
+        // (the verbatim and device prefixes do not start with a drive letter)
+        assert_eq!(local_image_path("\\\\?\\C:\\a.png"), None);
+        assert_eq!(local_image_path("\\\\.\\C:\\a.png"), None);
+        // (an escaped colon is a stream name, decoded before the check)
+        assert_eq!(local_image_path("file:///C:/a%3Ab.png"), None);
+        // `..` is not resolved here: the path stays on its drive (Windows keeps `C:\..\..` at the root), and the drive is checked later
+        assert_eq!(local_image_path("C:\\..\\..\\x.png"), Some(PathBuf::from("C:\\..\\..\\x.png")));
+        // a NUL is not refused here: it comes out in the path and the file call fails on it (no file is touched by this function)
+        assert_eq!(local_image_path("file:///C:/a%00.png"), Some(PathBuf::from("C:\\a\0.png")));
+    }
+
+    #[test]
+    fn a_picture_is_light_by_its_pixels_and_its_bytes() {
+        assert!(thumb_size_ok(64, 64, 1_000));
+        assert!(thumb_size_ok(THUMB_MAX_PX, THUMB_MAX_PX, THUMB_MAX_BYTES));
+        assert!(!thumb_size_ok(THUMB_MAX_PX + 1, 10, 1_000));
+        assert!(!thumb_size_ok(10, THUMB_MAX_PX + 1, 1_000));
+        assert!(!thumb_size_ok(30_000, 30_000, 2_000), "a small file that decodes to a huge bitmap");
+        assert!(!thumb_size_ok(64, 64, THUMB_MAX_BYTES + 1));
+        assert!(!thumb_size_ok(0, 64, 1_000));
+        assert!(!thumb_size_ok(64, 0, 1_000));
     }
 
     #[test]
