@@ -382,6 +382,19 @@ fn boost(u: &Use) -> i32 {
     ((u.count as f64).ln_1p() * 60.0 * recency).min(240.0) as i32
 }
 
+/// The apps that were opened before, for the Start panel's strip of the most used ones: the app's id, how much its use weighs now
+/// ([`boost`]: grows with the count, fades over weeks) and when it was last opened (seconds since 1970). Only apps; any order.
+pub(crate) fn app_usage() -> Vec<(String, i32, u64)> {
+    with_usage(|m| {
+        m.values()
+            .filter_map(|u| match &u.target {
+                Target::App { id, .. } => Some((id.clone(), boost(u), u.last)),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
 /// The item was opened after `query` was typed: its use is counted ([`remember`]) and the choice is kept for those letters
 /// ([`remember_pick`]).
 pub(crate) fn remember_for(query: &str, item: &Item) {
@@ -726,6 +739,13 @@ pub(crate) fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.to_string_lossy().into_owned())
 }
 
+/// The row of a typed calculation's answer (`calc::answer`), for the list's top; `None` when the query is not a calculation. The Start
+/// panel's list puts it first too.
+pub(crate) fn calc_item(query: &str) -> Option<Item> {
+    let result = crate::calc::answer(query)?;
+    Some(Item { title: result.clone(), detail: t!("Panoya kopyala").to_string(), target: Target::Calc { result }, section: Section::Calc, score: 0 })
+}
+
 /// Searches every source for `query` (blocks: run off the UI thread).
 fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, show_recent: bool) -> Found {
     if fold(query.trim()).is_empty() {
@@ -734,14 +754,14 @@ fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, 
     }
     let local = search_local(query, engine, with_bookmarks);
     let mut files = search_files(query, index_on);
-    let answer = crate::calc::answer(query);
+    let answer = calc_item(query);
     // the "*" of a multiplication is not a wildcard: what the index matched with it is noise
     if answer.is_some() && query.contains('*') {
         files.items.clear();
     }
     let mut items = merge(query, local, files.items);
-    if let Some(result) = answer {
-        items.insert(0, Item { title: result.clone(), detail: t!("Panoya kopyala").to_string(), target: Target::Calc { result }, section: Section::Calc, score: 0 });
+    if let Some(item) = answer {
+        items.insert(0, item);
     }
     Found { items, index_building: files.index_building, index_off: files.index_off }
 }

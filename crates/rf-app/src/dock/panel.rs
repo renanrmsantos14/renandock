@@ -229,12 +229,12 @@ impl Hooks for StartHooks {
         let _ = self.handle.update(cx, |v, window, cx| v.on_hidden(window, cx));
     }
     fn size(&self, cx: &App) -> (f32, f32) {
-        // 720 where the room above the island allows it, else all of that room (the window is placed from this; `geo::place` also
-        // keeps it inside the work area)
-        let room = host::monitor_work(cx)
-            .zip(host::visible_glass_rect(Kind::Left, cx))
-            .map(|((scale, work), glass)| if host::vertical(cx) { work.height() as f32 / scale } else { rf_win::dock::startpage::room_above(glass.top, work.top, scale, geo::GAP) });
-        (START_SIZE.0, room.map_or(START_SIZE.1, rf_win::dock::startpage::panel_height))
+        // what the home holds (or the full height while the user types: the results need the room), but never more than 720 or than the
+        // room above the island (the window is placed from this; `geo::place` also keeps it inside the work area)
+        // (a growing panel keeps the full height and its view is not read: the growth may ask while the view is being updated)
+        let growing = grow_host::config(PanelId::START, Kind::Left, cx).is_some();
+        let wanted = if growing { START_SIZE.1 } else { self.handle.read(cx).map_or(START_SIZE.1, |v| v.content_height()) };
+        (START_SIZE.0, start_height(wanted, cx))
     }
     fn redraw(&self, cx: &mut App) {
         // (the growth starting, moving or ending is what moves the field between the panel's top and the island's row: its placeholder follows)
@@ -255,6 +255,20 @@ impl Hooks for StartHooks {
             window.remove_window();
         });
     }
+}
+
+/// The Start panel's height for a content `wanted` px tall: the content's, held to 720 and to the room above the island. While the
+/// island's glass grows into the panel (the setting "Paneller adalardan büyüyerek açılsın") the growth's geometry works from the full
+/// height (`grow.rs`), so the panel keeps it.
+pub fn start_height(wanted: f32, cx: &App) -> f32 {
+    let room = host::monitor_work(cx)
+        .zip(host::visible_glass_rect(Kind::Left, cx))
+        .map(|((scale, work), glass)| if host::vertical(cx) { work.height() as f32 / scale } else { rf_win::dock::startpage::room_above(glass.top, work.top, scale, geo::GAP) });
+    let room = room.unwrap_or(f32::NAN);
+    if grow_host::config(PanelId::START, Kind::Left, cx).is_some() {
+        return rf_win::dock::startpage::panel_height(room);
+    }
+    rf_win::dock::startpage::height_for(wanted, room)
 }
 
 /// The Start panel at the dock's start-up: only remembers the left island (its glass gives the panel its tone, the entity shows what is

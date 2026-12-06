@@ -1,11 +1,11 @@
-//! The Start panel's account, gear and power button, drawn in either of the two places they can stand: the panel's own bottom row
+//! The Start panel's account, gear and four power buttons, drawn in either of the two places they can stand: the panel's own bottom row
 //! (`start_home.rs::render_footer`) or, while the left island's glass has grown into the panel, a HEADER at the top of the panel, where
 //! its search field used to be (`grow_head.rs` has the numbers); and, while the glass is grown, the panel's search field in the island's
 //! row. A child module of `start.rs`; it draws that view's own state and shares its private parts.
 //!
-//! In the header the account's picture and name stand at the left, the gear and the power button at the right, all on the header's
+//! In the header the account's picture and name stand at the left, the gear, a separator and the four power buttons at the right, all on the header's
 //! centre line, with a hairline under it. The header comes and goes with the panel's content (`ViewFrame::content` is its opacity), and
-//! the power menu opens just under its button. The search field in the island's row is the island's own field to the pixel (same place,
+//! the question of restart and shut down appears in the middle of the panel. The search field in the island's row is the island's own field to the pixel (same place,
 //! same size, same fill, same picture, the same word in the same place, colour and size); it is the one with the keyboard, and it
 //! widens with the glass.
 
@@ -46,15 +46,36 @@ impl StartView {
         self.finish(cx);
     }
 
-    /// The power button: opens the power menu, closes it when it is open.
-    pub(super) fn toggle_power(&mut self, cx: &mut Context<Self>) {
-        if !self.live() {
-            return;
+    /// The right side of the bottom row, wherever it stands (the panel's own row or the grown panel's header): the gear (Windows'
+    /// Settings), a thin separator and the four power buttons of `power::DIRECT` (lock and sleep act at once, restart and shut down ask
+    /// "Emin misiniz?" first). The one the keyboard cursor is on is drawn pressed (`Spot::foot`: 0 is the gear, 1..=4 the power buttons).
+    pub(super) fn footer_buttons(&mut self, side: f32, icon: f32, radius: f32, gap: f32, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> Div {
+        let on = |i: usize| self.spot == Some(Spot::foot(i));
+        let settings_focus = self.settings_focus.clone();
+        let mut row = h_flex().flex_shrink_0().gap(px(gap)).items_center().child(
+            self.row_button("start-settings", L::Settings, on(0), &settings_focus, t!("Ayarlar"), side, icon, radius, pal, theme).on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+        );
+        row = row.child(div().w(px(1.)).h(px(icon + 4.0)).mx(px(2.)).bg(pal.separator().hsla()));
+        for (i, action) in power::DIRECT.into_iter().enumerate() {
+            let focus = self.power_focus[i].clone();
+            let id = ["start-power-lock", "start-power-sleep", "start-power-restart", "start-power-shutdown"][i];
+            row = row.child(
+                self.row_button(id, power_icon(action), on(i + 1), &focus, power_label(action), side, icon, radius, pal, theme).on_click(cx.listener(move |this, _, _, cx| this.choose_power(action, cx))),
+            );
         }
-        self.app_menu = None;
-        self.power_hi = 0;
-        let toggled = self.power.toggled();
-        self.set_power(toggled, cx);
+        row
+    }
+
+    /// Enter on a button of the bottom row (or the header): the gear, or one of the power buttons.
+    pub(super) fn press_footer(&mut self, index: usize, cx: &mut Context<Self>) {
+        match index {
+            0 => self.open_settings(cx),
+            i => {
+                if let Some(&action) = power::DIRECT.get(i - 1) {
+                    self.choose_power(action, cx);
+                }
+            }
+        }
     }
 
     /// A button of the bottom row: a square with a rounded plate that shows on hover, a keyboard stop and a tooltip.
@@ -82,17 +103,10 @@ impl StartView {
             .child(Icon::new(icon).size(px(icon_size)).text_color(pal.text().hsla()))
     }
 
-    /// The header at the top of the grown panel: the account at the left, the gear and the power button at the right, all centred above
+    /// The header at the top of the grown panel: the account at the left, the gear and the four power buttons at the right, all centred above
     /// the hairline that is the header's last pixel row. `opacity` is the panel's content opacity.
     pub(super) fn render_grown_head(&mut self, head: Head, opacity: f32, pal: Palette, theme: ThemePalette, cx: &mut Context<Self>) -> AnyElement {
-        let (settings_focus, power_focus) = (self.settings_focus.clone(), self.power_focus.clone());
-        let power_on = self.power != PowerMenu::Closed;
-        let gear = self
-            .row_button("start-settings", L::Settings, false, &settings_focus, t!("Ayarlar"), head.button, head.icon, head.button_radius, pal, theme)
-            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
-        let power = self
-            .row_button("start-power", L::Power, power_on, &power_focus, t!("Güç"), head.button, head.icon, head.button_radius, pal, theme)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_power(cx)));
+        let buttons = self.footer_buttons(head.button, head.icon, head.button_radius, head.buttons_gap, pal, theme, cx);
         div()
             .id("start-head")
             .relative()
@@ -111,8 +125,7 @@ impl StartView {
                     .gap(px(head.buttons_gap))
                     .items_center()
                     .child(self.account(head.avatar, head.name_text, head.name_gap, pal))
-                    .child(gear)
-                    .child(power),
+                    .child(buttons),
             )
             // the hairline: the header's last pixel row, across the whole glass
             .child(div().absolute().left_0().right_0().top(px(head.line_y)).h(px(page::DIVIDER_H)).bg(pal.separator().hsla()))

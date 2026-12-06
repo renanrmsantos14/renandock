@@ -1,11 +1,10 @@
-//! Windowless, read-only probe for the Start panel's drag and drop (`rf_win::dock::startdrag`). It shows nothing, sends no input and
-//! writes nothing outside a temp folder it makes and removes. It prints COUNTS only (no app names, no paths):
+//! Windowless, read-only probe for the Start panel's app-to-dock pins (`rf_win::dock::startdrag`). It shows nothing, sends no input and
+//! writes nothing. It prints COUNTS only (no app names, no paths):
 //!
 //! * how many apps "All apps" lists, how many are packaged (no shortcut file to drag) and how many classic ones have a shortcut in the
 //!   Start menu's folders, found by name;
 //! * what the dock would keep for each kind of app (`dock_pin_of`: a package pin; a shortcut pin read on the shell thread; a program
 //!   pin) and how long the lookups take;
-//! * that the drag copy of a real shortcut is made in a temp folder, is what the original is, and goes away with `sweep`.
 //!
 //! Run: `cargo run --offline --example startdrag_probe -p rf-win`
 
@@ -48,21 +47,4 @@ fn main() {
         }
     }
     println!("dock pins made: packaged {pkg_ok} of {pkg_n} sampled; classic with shortcut {lnk_ok} of {lnk_n} sampled ({link_launch} start the shortcut, {exe_launch} the program) in {} ms", t.elapsed().as_millis());
-
-    // the drag copy of a real shortcut, in a temp folder of our own
-    if let Some(first) = with_shortcut.first().and_then(|a| startdrag::shortcut_of(a)) {
-        let root = std::env::temp_dir().join(format!("rf-startdrag-probe-{}", std::process::id()));
-        let t = Instant::now();
-        match startdrag::drag_copy(&first, &root) {
-            Ok(copy) => {
-                let same = std::fs::read(&copy).ok() == std::fs::read(&first).ok();
-                println!("drag copy made in {} us, same bytes as the original: {same}, original still there: {}", t.elapsed().as_micros(), first.exists());
-            }
-            Err(e) => println!("drag copy failed: {e}"),
-        }
-        println!("swept: {}", startdrag::sweep(&root, std::time::Duration::ZERO));
-        let _ = std::fs::remove_dir_all(&root);
-    } else {
-        println!("no shortcut found to copy");
-    }
 }
