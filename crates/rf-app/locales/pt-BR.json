@@ -2568,5 +2568,7 @@
  "4c455a58": "Adiar 1 h",
  "986a8440": "adiada até {time}",
  "8cb41898": "Atalho das notificações",
- "544ca4bd": "Abre a notificação mais recente; com Shift, dispensa (só se o atalho não tiver Shift). Backspace limpa."
+ "544ca4bd": "Abre a notificação mais recente; com Shift, dispensa (só se o atalho não tiver Shift). Backspace limpa.",
+ "2bd926bd": "Mostrar os botões da notificação",
+ "c9361458": "Ocultar os botões da notificação"
 }
