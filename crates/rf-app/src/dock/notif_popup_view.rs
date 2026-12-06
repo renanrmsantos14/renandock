@@ -911,7 +911,7 @@ impl Cards {
     /// out again.
     fn check_activator(aumid: String, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let found = cx.background_executor().spawn(async move { {
+            let found = cx.background_executor().spawn(async move {
                 let k = activate::find(&aumid);
                 k.activator || !k.schemes.is_empty()
             }).await;

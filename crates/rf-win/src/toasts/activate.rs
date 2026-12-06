@@ -374,7 +374,7 @@ static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 
 /// Takes one of the [`MAX_IN_FLIGHT`] places; `false` when all are taken.
 fn take_place() -> bool {
-    IN_FLIGHT.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_IN_FLIGHT).then_some(n + 1)).is_ok()
+    IN_FLIGHT.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_IN_FLIGHT).then_some(n + 1)).is_ok()
 }
 
 struct Place;
