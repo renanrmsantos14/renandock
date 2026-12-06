@@ -238,9 +238,13 @@ pub fn find(aumid: &str) -> Known {
 
 fn find_info(aumid: &str) -> Info {
     let key = aumid.to_ascii_lowercase();
-    if let Some(i) = state().lock().known.get(&key).filter(|i| valid(i)).cloned() {
-        state().lock().pending.remove(&key);
-        return i;
+    {
+        // (one lock for both: a second `lock()` while the first guard lives would never return)
+        let mut s = state().lock();
+        if let Some(i) = s.known.get(&key).filter(|i| valid(i)).cloned() {
+            s.pending.remove(&key);
+            return i;
+        }
     }
     let (info, complete) = if aumid_ok(aumid) { look_up(aumid) } else { (Info { clsid: None, schemes: Vec::new(), at: Instant::now() }, true) };
     let mut s = state().lock();
@@ -524,6 +528,22 @@ fn activate(_aumid: &str, _args: &str) -> bool {
 mod tests {
     use super::super::store::{Action, Input};
     use super::*;
+
+    /// A second `find` of an app memory already knows used to lock the state twice and never return (the button did nothing and the
+    /// cards froze).
+    #[test]
+    fn an_app_already_known_is_found_again() {
+        let aumid = r"test\known-twice"; // (refused by `aumid_ok`: no look-up, remembered at once)
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let first = find(aumid);
+            let _ = tx.send((first, find(aumid), claim_lookup(aumid)));
+        });
+        let (first, second, claimed) = rx.recv_timeout(Duration::from_secs(10)).expect("find returned");
+        assert_eq!(first, second);
+        assert!(!first.activator);
+        assert!(!claimed, "known: nothing to look up");
+    }
 
     #[test]
     fn only_an_allowed_scheme_is_opened() {
