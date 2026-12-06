@@ -163,7 +163,8 @@ pub fn known_activator(aumid: &str) -> Option<bool> {
 
 /// The app's `ToastActivatorCLSID`, looked for once per AUMID (then from memory). Blocks: call it off the interface's thread.
 /// Sources, in order: `Software\Classes\AppUserModelId\<AUMID>\CustomActivator` in HKCU, then HKLM; the
-/// `System.AppUserModel.ToastActivatorCLSID` of the app's item in "All apps" (its Start menu shortcut).
+/// `System.AppUserModel.ToastActivatorCLSID` of the app's item in "All apps" (its Start menu shortcut); for a packaged app
+/// (`Family!AppId`), the `ToastActivatorCLSID` its `AppxManifest.xml` declares for that Application ([`manifest_activator`]).
 pub fn find_activator(aumid: &str) -> Option<u128> {
     let key = aumid.to_ascii_lowercase();
     if let Some(v) = cache().lock().get(&key) {
@@ -183,7 +184,56 @@ fn look_up(aumid: &str) -> Option<u128> {
         }
     }
     let parsing = App { name: String::new(), id: aumid.to_string() }.parsing();
-    crate::sta::call(std::time::Duration::from_secs(4), move || shortcut_clsid(&parsing)).flatten()
+    if let Some(g) = crate::sta::call(std::time::Duration::from_secs(4), move || shortcut_clsid(&parsing)).flatten() {
+        return Some(g);
+    }
+    package_clsid(aumid)
+}
+
+/// The most of a package's `AppxManifest.xml` that is read.
+const MAX_MANIFEST: u64 = 2 * 1024 * 1024;
+
+/// `<PackageFamilyName>!<AppId>` of a packaged app's AUMID, when both parts are plain names (no path separator, no `..`, short):
+/// only then is the family handed to the package API.
+pub fn package_parts(aumid: &str) -> Option<(&str, &str)> {
+    if !aumid_ok(aumid) || aumid.contains('/') || aumid.contains("..") {
+        return None;
+    }
+    let (family, app) = aumid.split_once('!')?;
+    let plain = |s: &str, max: usize| !s.is_empty() && s.len() <= max && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    (plain(family, 128) && plain(app, 128)).then_some((family, app))
+}
+
+/// The `ToastActivatorCLSID` of the `windows.toastNotificationActivation` extension inside the `<Application Id="app_id">` of a
+/// package manifest (the Id compared without letter case; the prefixes `desktop:`/`uap:` are ignored). `None` when that Application
+/// has none, the GUID is malformed or the XML does not parse. Nothing else of the manifest (`Executable`, `Arguments`) is used.
+pub fn manifest_activator(xml: &str, app_id: &str) -> Option<u128> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let app = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "Application" && n.attribute("Id").is_some_and(|id| id.eq_ignore_ascii_case(app_id)))?;
+    app.descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "Extension" && n.attribute("Category") == Some("windows.toastNotificationActivation"))
+        .flat_map(|e| e.descendants())
+        .find(|n| n.is_element() && n.tag_name().name() == "ToastNotificationActivation")
+        .and_then(|n| n.attribute("ToastActivatorCLSID"))
+        .and_then(parse_guid)
+}
+
+/// The activator a packaged app declares in its manifest (`package_dir` of the dock's icons finds the installed folder).
+#[cfg(windows)]
+fn package_clsid(aumid: &str) -> Option<u128> {
+    use std::io::Read;
+    let (family, app) = package_parts(aumid)?;
+    let dir = crate::dock::iconload::package_dir(family)?;
+    let mut xml = String::new();
+    let read = std::fs::File::open(dir.join("AppxManifest.xml")).and_then(|f| f.take(MAX_MANIFEST + 1).read_to_string(&mut xml));
+    match read {
+        Ok(n) if n as u64 <= MAX_MANIFEST => manifest_activator(&xml, app),
+        Ok(_) => None,
+        Err(e) => {
+            log::debug!("notification open: app {aumid}: manifest unreadable ({:?})", e.raw_os_error());
+            None
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -374,6 +424,49 @@ mod tests {
         assert!(!aumid_ok("..\\..\\Classes\\CLSID"));
         assert!(!aumid_ok(""));
         assert!(!aumid_ok("a\nb"));
+    }
+
+    const TEAMS: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10" xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10">
+  <Applications>
+    <Application Id="MSTeams" Executable="ms-teams.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Microsoft Teams" Description="x" BackgroundColor="transparent" Square150x150Logo="a.png" Square44x44Logo="b.png"/>
+      <Extensions>
+        <com:Extension Category="windows.comServer"><com:ComServer><com:ExeServer Executable="ms-teams.exe" Arguments="-x"><com:Class Id="816EB0E0-F985-4919-BDA3-315878A4ED80"/></com:ExeServer></com:ComServer></com:Extension>
+        <desktop:Extension Category="windows.toastNotificationActivation"><desktop:ToastNotificationActivation ToastActivatorCLSID="816EB0E0-F985-4919-BDA3-315878A4ED80"/></desktop:Extension>
+      </Extensions>
+    </Application>
+    <Application Id="Other" Executable="o.exe" EntryPoint="Windows.FullTrustApplication">
+      <Extensions>
+        <desktop:Extension Category="windows.toastNotificationActivation"><desktop:ToastNotificationActivation ToastActivatorCLSID="cf57ab46-9d90-5e9d-b5ec-b13a74e5b68f"/></desktop:Extension>
+      </Extensions>
+    </Application>
+    <Application Id="Plain" Executable="p.exe" EntryPoint="Windows.FullTrustApplication"/>
+    <Application Id="Bad" Executable="p.exe" EntryPoint="Windows.FullTrustApplication">
+      <Extensions><desktop:Extension Category="windows.toastNotificationActivation"><desktop:ToastNotificationActivation ToastActivatorCLSID="C:\evil.exe"/></desktop:Extension></Extensions>
+    </Application>
+  </Applications>
+</Package>"#;
+
+    #[test]
+    fn the_manifest_gives_the_activator_of_its_own_application() {
+        assert_eq!(manifest_activator(TEAMS, "MSTeams"), Some(0x816EB0E0_F985_4919_BDA3_315878A4ED80));
+        assert_eq!(manifest_activator(TEAMS, "msteams"), Some(0x816EB0E0_F985_4919_BDA3_315878A4ED80), "the Id's letter case varies");
+        assert_eq!(manifest_activator(TEAMS, "other"), Some(0xcf57ab46_9d90_5e9d_b5ec_b13a74e5b68f));
+        assert_eq!(manifest_activator(TEAMS, "Plain"), None, "no extension: not another Application's");
+        assert_eq!(manifest_activator(TEAMS, "Missing"), None, "no such Application: nothing, even with activators elsewhere");
+        assert_eq!(manifest_activator(TEAMS, "Bad"), None, "a malformed GUID");
+        assert_eq!(manifest_activator("<Package><Applications><Application Id=\"MSTeams\">", "MSTeams"), None, "broken XML");
+    }
+
+    #[test]
+    fn only_a_plain_family_and_app_id_reach_the_package_api() {
+        assert_eq!(package_parts("MSTeams_8wekyb3d8bbwe!MSTeams"), Some(("MSTeams_8wekyb3d8bbwe", "MSTeams")));
+        assert_eq!(package_parts("Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows"), Some(("Microsoft.OutlookForWindows_8wekyb3d8bbwe", "Microsoft.OutlookforWindows")));
+        for bad in ["Microsoft.Teams", "..\\x!y", "a/b!c", "a..b!c", "!App", "Family!", "a!b!c", "a b!c"] {
+            assert_eq!(package_parts(bad), None, "{bad:?}");
+        }
+        assert_eq!(package_parts(&format!("{}!x", "a".repeat(129))), None);
     }
 
     #[test]
