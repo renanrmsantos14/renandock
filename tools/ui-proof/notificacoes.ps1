@@ -372,6 +372,69 @@ if ($r) {
   "atalho dispensou: False (nenhum cartão apareceu)"
 }
 
+# abrir na conversa e botões do app (cenários 11 e 12): um protocolo de teste (renandock-prova:) em HKCU cujo comando grava um
+# marcador em $env:OUT. O comando é um .vbs pelo wscript //B: nenhuma janela de terminal aparece; a URI chega como argumento, sem cmd.
+$marca = "$env:OUT\protocolo-marcador.txt"
+$vbs = "$env:OUT\protocolo-prova.vbs"
+"Set f = CreateObject(`"Scripting.FileSystemObject`").CreateTextFile(`"$marca`", True)`r`nf.WriteLine WScript.Arguments(0)`r`nf.Close" | Set-Content -Encoding ASCII $vbs
+$proto = 'HKCU:\Software\Classes\renandock-prova'
+New-Item -Force "$proto\shell\open\command" | Out-Null
+Set-ItemProperty $proto '(default)' 'URL:RenanDock prova'
+Set-ItemProperty $proto 'URL Protocol' ''
+Set-ItemProperty "$proto\shell\open\command" '(default)' "`"$env:SystemRoot\System32\wscript.exe`" //B //Nologo `"$vbs`" `"%1`""
+function Show-Xml($xml) {
+  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null
+  $x = New-Object Windows.Data.Xml.Dom.XmlDocument
+  $x.LoadXml($xml)
+  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($ps).Show([Windows.UI.Notifications.ToastNotification]::new($x))
+}
+function Wait-File($p, $secs) {
+  $end = (Get-Date).AddSeconds($secs)
+  while ((Get-Date) -lt $end -and -not (Test-Path $p)) { Start-Sleep -Milliseconds 250 }
+  Test-Path $p
+}
+[W]::SetCursorPos(5, 5) | Out-Null
+Remove-Item -Force $marca -ErrorAction SilentlyContinue
+$base = Windows $d
+Show-Xml '<toast activationType="protocol" launch="renandock-prova:conversa-42"><visual><binding template="ToastGeneric"><text>Ana Souza</text><text>Abre na conversa 42</text></binding></visual></toast>'
+$c = Wait-Card $d $base 10
+Start-Sleep -Milliseconds 600
+Shot 'abrir-protocolo'
+$r = [W]::Rects($d.Id) | Where-Object { $base -notcontains ($_ -join ',') } | Select-Object -First 1
+if ($r) {
+  # no texto do corpo, longe da faixa do canto
+  [W]::Click($r[0] + 80, $r[3] - 22)
+  "protocolo abriu: $(Wait-File $marca 8)"
+} else { "protocolo abriu: False (nenhum cartão apareceu)" }
+[W]::SetCursorPos(5, 5) | Out-Null
+Start-Sleep 2
+
+# um botão de protocolo e um foreground (sem ativador COM no runner): só o de protocolo aparece no cartão aberto
+Remove-Item -Force $marca -ErrorAction SilentlyContinue
+$base = Windows $d
+Show-Xml '<toast launch="conversa=7"><visual><binding template="ToastGeneric"><text>Pedido 7</text><text>Dois botões do app</text></binding></visual><actions><action content="Abrir pedido" arguments="renandock-prova:botao-7" activationType="protocol"/><action content="Arquivar" arguments="acao=arquivar" activationType="foreground"/></actions></toast>'
+$c = Wait-Card $d $base 10
+Start-Sleep -Milliseconds 600
+$r = [W]::Rects($d.Id) | Where-Object { $base -notcontains ($_ -join ',') } | Select-Object -First 1
+if ($r) {
+  [W]::SetCursorPos([int](($r[0] + $r[2]) / 2), [int](($r[1] + $r[3]) / 2)) | Out-Null
+  Start-Sleep -Milliseconds 1200
+  # a seta de abrir: sem mensagens anteriores, é a primeira da faixa (x, ⋯, adiar, copiar e ela: 14 + 4 * (18 + 4) + 9 da direita)
+  [W]::Click($r[2] - 14 - 4 * (18 + 4) - 9, $r[1] + 12 + 9)
+  Start-Sleep 1
+  Shot 'botoes-expandido'
+  $m = Under-Mouse $d $base
+  "botoes: cartão $($r -join ',') -> aberto $($m -join ',')"
+  if ($m) {
+    # a fileira de botões: 24 px, 8 px acima da borda de baixo; o único botão ocupa a largura entre as margens de 14
+    [W]::Click([int](($m[0] + $m[2]) / 2), $m[3] - 8 - 12)
+    "botao abriu: $(Wait-File $marca 8)"
+  } else { "botao abriu: False (o cartão não abriu)" }
+} else { "botao abriu: False (nenhum cartão apareceu)" }
+[W]::SetCursorPos(5, 5) | Out-Null
+Remove-Item -Recurse -Force $proto -ErrorAction SilentlyContinue
+Remove-Item -Force $vbs, $marca -ErrorAction SilentlyContinue
+
 # estilo de pop-up aplicado fora do update: sem RefCell already borrowed ao criar o cartão
 # cada notificação sai num cartão de vidro separado, com o vidro das ilhas do dock
 foreach ($pl in $(if ($full) { 1, 2 } else { @() })) {

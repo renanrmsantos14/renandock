@@ -15531,5 +15531,17 @@
   "key": "En yeni bildirimi açar; Shift ile kapatır (kısayolda Shift yoksa). Backspace temizler.",
   "tr": "En yeni bildirimi açar; Shift ile kapatır (kısayolda Shift yoksa). Backspace temizler.",
   "en": "Opens the newest notification; with Shift, dismisses it (only if the shortcut has no Shift). Backspace clears it."
+ },
+ {
+  "id": "2bd926bd",
+  "key": "Bildirimin düğmelerini göster",
+  "tr": "Bildirimin düğmelerini göster",
+  "en": "Show the notification's buttons"
+ },
+ {
+  "id": "c9361458",
+  "key": "Bildirimin düğmelerini gizle",
+  "tr": "Bildirimin düğmelerini gizle",
+  "en": "Hide the notification's buttons"
  }
 ]

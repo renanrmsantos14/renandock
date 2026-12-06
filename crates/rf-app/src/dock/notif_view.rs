@@ -39,11 +39,9 @@ use gpui_kit::assets::IconName as L;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use rf_win::apps::App as AppEntry;
 use rf_win::dock::IconSource;
 use rf_win::dock::clock;
 use rf_win::dock::panel::{self as geo, CloseCause};
-use rf_win::dock::startapps;
 use rf_win::toasts::listener::{self, Watch};
 use rf_win::toasts::{self, Access, Group, Snapshot, Toast};
 
@@ -319,15 +317,9 @@ impl NotifView {
         if t.app_id.trim().is_empty() {
             return;
         }
-        let app = AppEntry { name: t.app.clone(), id: t.app_id.clone() };
+        // (the same opening as a pop-up's card: its conversation when the app says how, else the app)
+        super::notif_popup_view::open_toast(t);
         self.closing = true;
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(e) = startapps::launch(&app) {
-                    log::debug!("notifications: a program could not be started: {e:#}");
-                }
-            })
-            .detach();
         cx.defer(|cx| super::panel::close(CloseCause::Chosen, cx));
     }
 

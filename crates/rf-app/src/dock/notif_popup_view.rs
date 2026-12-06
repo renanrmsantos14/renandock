@@ -73,8 +73,8 @@ use rf_win::dock::island;
 use rf_win::dock::layout::Rect;
 use rf_win::dock::panel as geo;
 use rf_win::dock::preview;
-use rf_win::dock::startapps;
 use rf_win::toasts::Toast;
+use rf_win::toasts::activate::{self, Button};
 
 use rf_win::dock::layout::px as dpx;
 
@@ -124,6 +124,8 @@ const CORNER_OPAQUE: f32 = 0.96;
 /// What the "more" menu adds to the card's window height: four entries of 24 px, the separator (1 px and 3 px each side), the menu's
 /// 4 px inner margin and the 8 px under it.
 const MENU_H: f32 = 4.0 * 24.0 + 7.0 + 8.0 + 8.0 + 1.0;
+/// What the row of the app's buttons adds to an open card's window: a 24 px row and the 8 px under it.
+const BUTTONS_H: f32 = 24.0 + 8.0;
 /// How long the copy button shows its check.
 const COPIED_FOR: Duration = Duration::from_millis(1000);
 const TICK: Duration = Duration::from_millis(16);
@@ -246,6 +248,25 @@ pub fn with_rule(rules: &mut BTreeMap<String, NotifRule>, aumid: &str, rule: Not
 /// never under a pointer that came there for something else.
 pub fn menu_after(menu: Option<u32>, hover: Option<u32>) -> Option<u32> {
     menu.filter(|m| hover == Some(*m))
+}
+
+/// Opens a notification as a click on its card does (and the bell, and the global shortcut): its conversation when the app says how
+/// (a protocol URI, the app's COM activator), else the app, as before (`activate::open`; returns at once, the work is on a thread of
+/// its own).
+pub(super) fn open_toast(t: &Toast) {
+    let app = AppEntry { name: t.app.clone(), id: t.app_id.clone() };
+    let (activation, launch) = t.rich.as_deref().map_or((String::new(), String::new()), |r| (r.activation.clone(), r.launch.clone()));
+    activate::open(app, activation, launch);
+}
+
+/// The app's buttons a card shows when it is open (`activate::buttons`): the activator's counts only once it was found.
+pub fn buttons_of(t: &Toast) -> Vec<Button> {
+    activate::buttons(t.rich.as_deref(), activate::known_activator(&t.app_id) == Some(true))
+}
+
+/// Whether a card can be opened: it holds earlier notifications or buttons of the app.
+pub fn expandable(earlier: usize, buttons: usize) -> bool {
+    earlier > 0 || buttons > 0
 }
 
 /// The ids of the queued cards of one program.
@@ -795,14 +816,15 @@ impl Cards {
         Cards { slots: Vec::new(), rects: Vec::new(), place: PopupPlace::default(), paused: false, hover: None, menu: None, copied: None, expanded: Vec::new(), icons: IconCache::default(), ticker: None }
     }
 
-    /// Whether a card shows its earlier notifications (it holds more than one and was opened).
+    /// Whether a card shows its earlier notifications and the app's buttons (it holds either and was opened).
     fn is_open(&self, s: &Slot) -> bool {
-        s.card.earlier() > 0 && self.expanded.contains(&s.card.id)
+        self.expanded.contains(&s.card.id) && expandable(s.card.earlier(), buttons_of(s.card.newest()).len())
     }
 
     /// A card's window height now, logical px: its rows, and the room of the "more" menu while that is open.
     fn height_of(&self, s: &Slot, look: &PopupLook) -> f32 {
-        card_height_with(look, self.rows_of(s), progress_fill(s.card.newest()).is_some()) + if self.menu == Some(s.card.id) && s.leaving.is_none() { menu_height(look) } else { 0.0 }
+        let buttons = if self.is_open(s) && !buttons_of(s.card.newest()).is_empty() { BUTTONS_H * look.k } else { 0.0 };
+        card_height_with(look, self.rows_of(s), progress_fill(s.card.newest()).is_some()) + buttons + if self.menu == Some(s.card.id) && s.leaving.is_none() { menu_height(look) } else { 0.0 }
     }
 
     /// How many earlier notifications a card's window has room for now.
@@ -846,8 +868,19 @@ impl Cards {
         for (id, rev, paths) in checks {
             Self::check_thumb(id, rev, paths, cx);
         }
-        // (a card back to one notification is closed: it does not open by itself when the next one arrives)
-        let live: Vec<u32> = self.slots.iter().filter(|s| s.card.earlier() > 0).map(|s| s.card.id).collect();
+        // (the app's activator, for the buttons that need it: looked for once per app, off this thread)
+        let mut wanted: Vec<String> = Vec::new();
+        for s in self.slots.iter().filter(|s| s.leaving.is_none()) {
+            let t = s.card.newest();
+            if activate::wants_activator(t.rich.as_deref()) && activate::known_activator(&t.app_id).is_none() && !wanted.iter().any(|a| a.eq_ignore_ascii_case(&t.app_id)) {
+                wanted.push(t.app_id.clone());
+            }
+        }
+        for aumid in wanted {
+            Self::check_activator(aumid, cx);
+        }
+        // (a card back to one notification and without buttons is closed: it does not open by itself when the next one arrives)
+        let live: Vec<u32> = self.slots.iter().filter(|s| expandable(s.card.earlier(), buttons_of(s.card.newest()).len())).map(|s| s.card.id).collect();
         self.expanded.retain(|id| live.contains(id));
         self.start_ticking(cx);
         cx.notify();
@@ -868,6 +901,21 @@ impl Cards {
                     cx.notify();
                 }
             });
+        })
+        .detach();
+    }
+
+    /// Looks for an app's COM activator on a background thread (the registry, the app's shortcut); once found, the cards of that app
+    /// may show their app buttons, so they are drawn and laid out again.
+    fn check_activator(aumid: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async move { activate::find_activator(&aumid).is_some() }).await;
+            if found {
+                let _ = this.update(cx, |_, cx| {
+                    cx.notify();
+                    cx.defer(place);
+                });
+            }
         })
         .detach();
     }
@@ -1007,7 +1055,7 @@ impl Cards {
     /// The arrow of a card that holds more than one notification: shows or hides the earlier ones. Closing starts the card's time again.
     fn toggle_expand(&mut self, id: u32, cx: &mut Context<Self>) {
         let paused = self.paused;
-        let Some(s) = self.slots.iter_mut().find(|s| s.card.id == id && s.leaving.is_none() && s.card.earlier() > 0) else { return };
+        let Some(s) = self.slots.iter_mut().find(|s| s.card.id == id && s.leaving.is_none() && expandable(s.card.earlier(), buttons_of(s.card.newest()).len())) else { return };
         if let Some(i) = self.expanded.iter().position(|e| *e == id) {
             self.expanded.remove(i);
             s.restart(Instant::now(), paused);
@@ -1029,19 +1077,19 @@ impl Cards {
         self.slots.iter().find(|s| s.card.id == id && s.leaving.is_none()).map(|s| s.card.newest())
     }
 
-    /// The card was clicked: its app is started (by its AUMID, as the bell does) and the card leaves.
+    /// The card was clicked: the notification is opened ([`open_toast`]: its conversation, else its app) and the card leaves.
     fn open(&mut self, id: u32, cx: &mut Context<Self>) {
         let Some(t) = self.toast_of(id) else { return };
-        if !t.app_id.trim().is_empty() {
-            let app = AppEntry { name: t.app.clone(), id: t.app_id.clone() };
-            cx.background_executor()
-                .spawn(async move {
-                    if let Err(e) = startapps::launch(&app) {
-                        log::debug!("notification pop-up: a program could not be started: {e:#}");
-                    }
-                })
-                .detach();
-        }
+        open_toast(t);
+        cx.defer(move |cx| notif_popups::dismiss(id, cx));
+    }
+
+    /// One of the app's buttons of an open card was pressed (`n`, of [`buttons_of`]): it is handed to the app and the card leaves, as
+    /// after a click on it.
+    fn press(&mut self, id: u32, n: usize, cx: &mut Context<Self>) {
+        let Some(t) = self.toast_of(id) else { return };
+        let Some(button) = buttons_of(t).into_iter().nth(n) else { return };
+        activate::press(AppEntry { name: t.app.clone(), id: t.app_id.clone() }, button);
         cx.defer(move |cx| notif_popups::dismiss(id, cx));
     }
 
@@ -1175,7 +1223,7 @@ impl Render for CardView {
         let k = look.k;
         // every size of the card follows the chosen card size
         let z = move |v: f32| px(v * k);
-        let (toast, thumb, earlier, earlier_lines, open, born, left, leaving, hot, menu) = {
+        let (toast, thumb, earlier, earlier_lines, open, born, left, leaving, hot, menu, app_buttons) = {
             let c = self.cards.read(cx);
             let Some(s) = c.slots.iter().find(|s| s.card.id == id) else { return root.into_any_element() };
             let live = s.leaving.is_none();
@@ -1185,7 +1233,7 @@ impl Render for CardView {
             let shown = expanded_rows(s.card.earlier(), open);
             let before = &s.card.toasts[..s.card.toasts.len() - 1];
             let lines: Vec<SharedString> = before[before.len() - shown..].iter().map(|t| SharedString::from(earlier_line(t, &newest.title))).collect();
-            (newest.clone(), s.thumb.clone(), s.card.earlier(), lines, open, s.born, s.left(now, look.life()), s.leaving, c.hover == Some(id) && live, c.menu == Some(id) && live)
+            (newest.clone(), s.thumb.clone(), s.card.earlier(), lines, open, s.born, s.left(now, look.life()), s.leaving, c.hover == Some(id) && live, c.menu == Some(id) && live, buttons_of(newest))
         };
         let place = self.cards.read(cx).place;
         let (env_dark, accent, scale) = cx.try_global::<Env>().map_or((true, 0x0A84FF, 1.0), |e| (e.dark, e.accent, e.scale));
@@ -1262,7 +1310,13 @@ impl Render for CardView {
         let (menu_cards, expand_cards, copy_cards) = (self.cards.clone(), self.cards.clone(), self.cards.clone());
         let (snooze_cards, strip_expand_cards) = (self.cards.clone(), self.cards.clone());
         let (mute_cards, bell_cards, ignore_cards, all_cards) = (self.cards.clone(), self.cards.clone(), self.cards.clone(), self.cards.clone());
-        let expand_tip = (words.tr)(if open { "Önceki bildirimleri gizle" } else { "Önceki bildirimleri göster" });
+        let can_open = expandable(earlier, app_buttons.len());
+        let expand_tip = (words.tr)(match (earlier > 0, open) {
+            (true, true) => "Önceki bildirimleri gizle",
+            (true, false) => "Önceki bildirimleri göster",
+            (false, true) => "Bildirimin düğmelerini gizle",
+            (false, false) => "Bildirimin düğmelerini göster",
+        });
         let copy_tip = (words.tr)(if copied { "Kopyalandı" } else { "Kopyala" });
         let snooze_tip = (words.tr)("1 saat ertele");
         let more_tip = (words.tr)("Diğer işlemler");
@@ -1277,6 +1331,34 @@ impl Render for CardView {
         let mute_text = (words.tr)("{app} uygulamasını 1 saat sessize al");
         let (mute_before, mute_after) = mute_text.split_once("{app}").unwrap_or((mute_text, ""));
         let (mute_before, mute_after) = (mute_before.trim(), mute_after.trim());
+        // the app's buttons of an open card (only those the dock can press, see `activate::buttons`): a row under the card's own
+        // part, each button as discreet as the menu's entries, its label cut with an ellipsis; a press is the button's, not the card's
+        let press_cards = self.cards.clone();
+        let buttons_row = move |list: Vec<Button>| {
+            div().w_full().h(z(BUTTONS_H)).flex_shrink_0().px(z(PAD)).pb(z(8.)).flex().gap(z(6.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).children(list.into_iter().enumerate().map(|(n, b)| {
+                let cards = press_cards.clone();
+                div()
+                    .id(("np-button", n))
+                    .flex_1()
+                    .min_w_0()
+                    .h(z(24.))
+                    .px(z(8.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(z(6.))
+                    .bg(button_fill)
+                    .text_size(z(12.))
+                    .text_color(text)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(button_hot))
+                    .child(div().min_w_0().truncate().child(b.label))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        cards.update(cx, |c, cx| c.press(id, n, cx));
+                    })
+            }))
+        };
         let menu_panel = move || {
             // (a press between the entries is the menu's, not the card's)
             div().w_full().h(z(MENU_H)).flex_shrink_0().px(z(PAD)).pb(z(8.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
@@ -1359,7 +1441,8 @@ impl Render for CardView {
                     .flex()
                     .items_center()
                     .gap(z(CORNER_GAP))
-                    .when(earlier > 0, |d| d.child(earlier_pill()).child(arrow(strip_expand_cards)))
+                    .when(earlier > 0, |d| d.child(earlier_pill()))
+                    .when(can_open, |d| d.child(arrow(strip_expand_cards)))
                     .child(round("np-copy", if copied { L::Check } else { L::Copy }, copied, if copied { bar } else { secondary }).tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(copy_tip).build(w, cx)).on_mouse_down(MouseButton::Left, move |_, _, cx| {
                         cx.stop_propagation();
                         copy_cards.update(cx, |c, cx| c.copy(id, cx));
@@ -1440,7 +1523,7 @@ impl Render for CardView {
                                                     .when(earlier > 0 && !hot, |d| d.child(earlier_pill())),
                                             )
                                             .child(div().flex_shrink_0().text_size(z(11.)).text_color(secondary).child(when))
-                                            .when(earlier > 0 && !hot, |d| d.child(arrow(expand_cards))),
+                                            .when(can_open && !hot, |d| d.child(arrow(expand_cards))),
                                     )
                                     .child(div().h(z(15.)).truncate().text_size(z(11.)).text_color(secondary).child(heading_line))
                                     // the earlier notifications of an open card, one line each (the rows are what the window grew by: `ROW_H`)
@@ -1483,6 +1566,8 @@ impl Render for CardView {
                             )
                             .when(hot, |d| d.child(corner)),
                     )
+                    // the app's buttons of an open card, below the card's own part
+                    .when(open && !app_buttons.is_empty(), |d| d.child(buttons_row(app_buttons)))
                     // the "more" menu, below the card's own part
                     .when(menu, |d| d.child(menu_panel())),
             )

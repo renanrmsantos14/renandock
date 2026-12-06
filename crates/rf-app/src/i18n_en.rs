@@ -2556,6 +2556,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Enter kopyalar", "Enter copies"),
     ("Önceki bildirimleri göster", "Show earlier notifications"),
     ("Önceki bildirimleri gizle", "Hide earlier notifications"),
+    ("Bildirimin düğmelerini göster", "Show the notification's buttons"),
+    ("Bildirimin düğmelerini gizle", "Hide the notification's buttons"),
     ("Kopyalandı", "Copied"),
     ("Diğer işlemler", "More actions"),
     ("{app} uygulamasını 1 saat sessize al", "Mute {app} for 1 h"),
