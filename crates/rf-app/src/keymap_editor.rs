@@ -86,6 +86,13 @@ pub fn init(cx: &mut App) {
         }
         let Some(keys) = keys_of(&ev.keystroke) else { return };
         cx.global_mut::<KeyCapture>().0 = None;
+        if action == crate::dock::notif_hotkey::CAPTURE_ACTION {
+            // the pop-ups' global shortcut: a setting too; Backspace or Delete alone turns it off
+            let clear = matches!(ev.keystroke.key.as_str(), "backspace" | "delete") && !ev.keystroke.modifiers.modified();
+            crate::dock::notif_hotkey::chosen(if clear { String::new() } else { keys }, cx);
+            window.refresh();
+            return;
+        }
         if quick_search {
             // the quick search's global shortcut: a setting, not an action binding
             crate::settings::update(cx, |s| s.quick_search_keys = keys.clone());

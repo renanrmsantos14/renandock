@@ -694,13 +694,57 @@ pub(crate) fn notif_intro() -> &'static str {
     t!("Dock'un zili ve bildirimler için kendi pop-up'ları: ne zaman görünecekleri, ne kadar kalacakları, boyutları ve renkleri, uygulamaya göre kurallar.")
 }
 
+/// The pop-ups' global shortcut (`dock/notif_hotkey.rs`): the same recorder as the quick search's, off while empty. A card of its own and
+/// not an entry: it needs the keyboard capture, which only the window's render can ask (`waiting`: it is recording now).
+pub(crate) fn hotkey_card(p: &Palette, s: &Settings, waiting: bool) -> AnyElement {
+    let live = Needs::OwnBell.met(s);
+    let capture = crate::dock::notif_hotkey::CAPTURE_ACTION;
+    let shown: SharedString = if waiting {
+        t!("Tuşlara basın…").into()
+    } else if s.notif_hotkey.trim().is_empty() {
+        t!("Kapalı").into()
+    } else {
+        crate::keymap_editor::pretty(&s.notif_hotkey).into()
+    };
+    let problem = if live && !waiting { crate::dock::notif_hotkey::problem(s) } else { None };
+    let desc = match problem {
+        Some(rf_win::hotkey::HotkeyError::Taken) => t!("Bu kısayolu başka bir uygulama kullanıyor (ChatGPT, Gemini, PowerToys…): başka bir kısayol seçin"),
+        Some(rf_win::hotkey::HotkeyError::Invalid) => t!("Bu kısayol kullanılamıyor: Ctrl, Alt, Shift ya da Win ile bir tuş seçin"),
+        None => t!("En yeni bildirimi açar; Shift ile kapatır (kısayolda Shift yoksa). Backspace temizler."),
+    };
+    let pill = div()
+        .id("notif-hotkey")
+        .px_3()
+        .py_1()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(if problem.is_some() { p.danger } else { p.border })
+        .text_sm()
+        .text_color(if waiting { p.accent } else { p.text })
+        .when(live, |d| d.cursor_pointer().hover(|d| d.bg(p.pressed)))
+        .when(waiting, |d| d.bg(p.selection))
+        .child(shown)
+        .when(live, |d| {
+            d.on_click(move |_, window, cx| {
+                crate::keymap_editor::start(capture.to_string(), cx);
+                window.refresh();
+            })
+        })
+        .into_any_element();
+    let body = card_body(p, L::Keyboard, t!("Bildirim kısayolu").into(), Some(desc.into()), Some(pill));
+    let body = if live { body } else { body.opacity(0.55) };
+    shell(p).child(body).when(!live, |d| d.child(note_line(p, Needs::OwnBell.reason(), false))).into_any_element()
+}
+
 /// Settings → Notifications: the entries of [`Section::Notifications`], with the programs' rules (`dock/notif_apps_card.rs`) under the
-/// pop-ups' place, as they were on the Dock page.
-pub(crate) fn notif_page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
+/// pop-ups' place, as they were on the Dock page. `hotkey`: whether the pop-ups' shortcut is being recorded (`None`: its card is left
+/// out, for the tests that count the entries' cards).
+pub(crate) fn notif_page(p: &Palette, s: &Settings, hotkey: Option<bool>) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = vec![div().pb_1().text_sm().text_color(p.text_secondary).child(notif_intro()).into_any_element()];
     for e in entries().into_iter().filter(|e| e.section == Section::Notifications) {
         out.push(row(p, s, &e, None));
         if e.field == "dock_popup_max" {
+            out.extend(hotkey.map(|waiting| hotkey_card(p, s, waiting)));
             let live = Needs::OwnBell.met(s);
             out.push(section(p, t!("UYGULAMALAR")));
             out.push(crate::dock::notif_apps_card::card(p, s, live).when(!live, |d| d.child(note_line(p, Needs::OwnBell.reason(), false))).into_any_element());

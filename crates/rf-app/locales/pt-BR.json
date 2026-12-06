@@ -2566,5 +2566,7 @@
  "fa3e05b4": "Dispensar todas",
  "168e378a": "silenciado até {time}",
  "4c455a58": "Adiar 1 h",
- "986a8440": "adiada até {time}"
+ "986a8440": "adiada até {time}",
+ "8cb41898": "Atalho das notificações",
+ "544ca4bd": "Abre a notificação mais recente; com Shift, dispensa (só se o atalho não tiver Shift). Backspace limpa."
 }

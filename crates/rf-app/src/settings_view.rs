@@ -232,7 +232,8 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
             if !collecting() {
                 crate::dock::notif_apps_card::poll(cx);
             }
-            crate::dock_page::notif_page(p, s)
+            let waiting = crate::keymap_editor::capturing(cx).as_deref() == Some(crate::dock::notif_hotkey::CAPTURE_ACTION);
+            crate::dock_page::notif_page(p, s, Some(waiting))
         }
         Page::Layout => layout(p, s, cx),
         Page::Files => files(p, s, cx),
@@ -5114,7 +5115,7 @@ mod search_tests {
                 let s = Settings { dock_enabled, ..Default::default() };
                 COLLECT.with(|c| *c.borrow_mut() = Some(Vec::new()));
                 COLLECT_AT.with(|a| a.set((Page::Notifications, None)));
-                let _ = crate::dock_page::notif_page(&p, &s);
+                let _ = crate::dock_page::notif_page(&p, &s, None);
                 let noted = COLLECT.with(|c| c.borrow_mut().take()).unwrap_or_default();
                 let entries: Vec<_> = crate::dock_page::entries().into_iter().filter(|e| e.section == crate::dock_page::Section::Notifications).collect();
                 for f in ["dock_own_notifications", "dock_own_popups", "dock_popup_place", "dock_popup_secs", "dock_popup_size", "dock_popup_theme", "dock_popup_max"] {

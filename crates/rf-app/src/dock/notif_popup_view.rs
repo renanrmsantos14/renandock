@@ -517,6 +517,20 @@ fn sync(cx: &mut App) {
     .detach();
 }
 
+/// The pop-ups' global shortcut was pressed (`notif_hotkey`): the newest card on the screen is opened (as a click on it does) or, with
+/// Shift (`dismiss`), dismissed (as the X does). No card on the screen: nothing. Called from the message loop, never from inside an
+/// update of the cards.
+pub fn hotkey_press(dismiss: bool, cx: &mut App) {
+    let Some(cards) = cx.try_global::<PopupHost>().and_then(|h| h.cards.clone()) else { return };
+    let leaving = cards.read(cx).leaving_ids();
+    let Some(id) = super::notif_hotkey::target(&super::notif_hotkey::queue_cards(cx), &leaving) else { return };
+    if dismiss {
+        notif_popups::dismiss(id, cx);
+    } else {
+        cards.update(cx, |c, cx| c.open(id, cx));
+    }
+}
+
 /// The settings were read again: the cards on the screen are laid out anew (size, place, how many).
 pub fn refresh(cx: &mut App) {
     sync(cx);
@@ -953,6 +967,11 @@ impl Cards {
         cx.notify();
         // (the window is as tall as the rows it shows: the stack is laid out again)
         cx.defer(place);
+    }
+
+    /// The cards that have left the queue and are fading out.
+    fn leaving_ids(&self) -> Vec<u32> {
+        self.slots.iter().filter(|s| s.leaving.is_some()).map(|s| s.card.id).collect()
     }
 
     /// The notification a card shows (its newest).

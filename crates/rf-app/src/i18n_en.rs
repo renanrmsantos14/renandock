@@ -2539,6 +2539,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Cam", "Glass"),
     ("Aynı anda en fazla pop-up", "Most pop-ups at once"),
     ("Ekranda üst üste duran en fazla kart sayısı. Daha eskileri zilde kalır.", "The most cards stacked on the screen. Older ones stay in the bell."),
+    ("Bildirim kısayolu", "Notification shortcut"),
+    ("En yeni bildirimi açar; Shift ile kapatır (kısayolda Shift yoksa). Backspace temizler.", "Opens the newest notification; with Shift, dismisses it (only if the shortcut has no Shift). Backspace clears it."),
     ("Yeni bildirimler dock'un üstünde RenanDock'ın kendi kartlarıyla görünür; Windows'un pop-up'ları bu uygulamalar için kapatılır ve RenanDock kapanınca geri verilir. Teams, WhatsApp ve Alarmlar Windows'un kendi pop-up'ında kalır; diğer uygulamaları aşağıdaki listeden değiştirin.", "New notifications appear above the dock as RenanDock's own cards; Windows' pop-ups are turned off for those apps and given back when RenanDock closes. Teams, WhatsApp and Alarms keep Windows' own pop-up; change other apps in the list below."),
     ("Bu ayar yalnızca Dock ile \"RenanDock bildirim panelini kullan\" açıkken işe yarar.", "This setting only works while the Dock and \"Use the RenanDock notification panel\" are on."),
     ("Pop-up göster", "Show pop-up"),

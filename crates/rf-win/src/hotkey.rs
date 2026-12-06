@@ -1,5 +1,5 @@
-//! One global keyboard shortcut (RegisterHotKey) for the quick search: works whichever app is
-//! in front. It lives on a thread of its own with a hidden window, because a hotkey belongs to
+//! Global keyboard shortcuts (RegisterHotKey), one per slot: the quick search's (slot 0, what `set` and `set_handler` are about), the
+//! notification pop-ups' two, and a probe slot. They work whichever app is in front. It lives on a thread of its own with a hidden window, because a hotkey belongs to
 //! the thread that registered it and arrives as WM_HOTKEY in that thread's queue.
 
 use std::sync::OnceLock;
@@ -17,7 +17,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-const ID: i32 = 0x5251; // "RQ"
+const ID: i32 = 0x5251; // "RQ": the id of slot 0; slot n is registered under ID + n
+/// The quick search's shortcut.
+pub const SLOT_QUICK: usize = 0;
+/// The notification pop-ups': open the newest card, and (with Shift) dismiss it.
+pub const SLOT_NOTIF_OPEN: usize = 1;
+pub const SLOT_NOTIF_DISMISS: usize = 2;
+/// Only to ask whether a shortcut is free (`probe`): registered and given back at once.
+const SLOT_PROBE: usize = 3;
+const SLOTS: usize = 4;
 const WM_SET: u32 = WM_APP + 31;
 
 /// Why a shortcut can't be the hotkey.
@@ -29,11 +37,14 @@ pub enum HotkeyError {
     Taken,
 }
 
+/// A command for the hotkey thread: the slot, the shortcut it is to hold (None: none) and where to answer.
+type Command = (usize, Option<(HOT_KEY_MODIFIERS, u32)>, Sender<Result<(), HotkeyError>>);
+
 struct Hotkey {
     hwnd: isize,
-    /// Commands for the hotkey thread: the shortcut to hold (None: none) and where to answer.
-    pending: Mutex<Option<(Option<(HOT_KEY_MODIFIERS, u32)>, Sender<Result<(), HotkeyError>>)>>,
-    on_press: Mutex<Option<Box<dyn Fn() + Send>>>,
+    pending: Mutex<Vec<Command>>,
+    /// What a press does, by slot.
+    on_press: Mutex<[Option<Box<dyn Fn() + Send>>; SLOTS]>,
 }
 
 fn hotkey() -> &'static Hotkey {
@@ -58,26 +69,29 @@ fn hotkey() -> &'static Hotkey {
                 }
             })
             .expect("spawn hotkey thread");
-        Hotkey { hwnd: rx.recv().unwrap_or(0), pending: Mutex::new(None), on_press: Mutex::new(None) }
+        Hotkey { hwnd: rx.recv().unwrap_or(0), pending: Mutex::new(Vec::new()), on_press: Mutex::new(Default::default()) }
     })
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_HOTKEY if wp.0 as i32 == ID => {
-            if let Some(f) = hotkey().on_press.lock().as_ref() {
+        WM_HOTKEY if (ID..ID + SLOTS as i32).contains(&(wp.0 as i32)) => {
+            if let Some(f) = hotkey().on_press.lock()[(wp.0 as i32 - ID) as usize].as_ref() {
                 f();
             }
             LRESULT(0)
         }
         WM_SET => {
-            if let Some((keys, reply)) = hotkey().pending.lock().take() {
+            // (taken out first: the lock is not held while the keys are registered)
+            let commands = std::mem::take(&mut *hotkey().pending.lock());
+            for (slot, keys, reply) in commands {
+                let id = ID + slot as i32;
                 unsafe {
-                    let _ = UnregisterHotKey(Some(hwnd), ID);
+                    let _ = UnregisterHotKey(Some(hwnd), id);
                 }
                 let r = match keys {
                     None => Ok(()),
-                    Some((mods, vk)) => unsafe { RegisterHotKey(Some(hwnd), ID, mods | MOD_NOREPEAT, vk) }.map_err(|_| HotkeyError::Taken),
+                    Some((mods, vk)) => unsafe { RegisterHotKey(Some(hwnd), id, mods | MOD_NOREPEAT, vk) }.map_err(|_| HotkeyError::Taken),
                 };
                 let _ = reply.send(r);
             }
@@ -87,15 +101,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
-/// Where a press goes (called on the hotkey thread; the newest caller wins).
+/// Where a press of the quick search's shortcut goes (called on the hotkey thread; the newest caller wins).
 pub fn set_handler(f: impl Fn() + Send + 'static) {
-    *hotkey().on_press.lock() = Some(Box::new(f));
+    set_handler_for(SLOT_QUICK, f);
+}
+
+/// [`set_handler`] for another slot. A slot that does not exist is ignored.
+pub fn set_handler_for(slot: usize, f: impl Fn() + Send + 'static) {
+    if let Some(h) = hotkey().on_press.lock().get_mut(slot) {
+        *h = Some(Box::new(f));
+    }
 }
 
 /// Makes `keys` (GPUI's syntax, as the shortcut editor records it: "alt-space",
 /// "ctrl-shift-k") the hotkey, or drops it (`None`). Waits for the answer: `Taken` when another
 /// app holds the shortcut.
 pub fn set(keys: Option<&str>) -> Result<(), HotkeyError> {
+    set_for(SLOT_QUICK, keys)
+}
+
+/// Whether `keys` could be a hotkey now: registered and given back at once, so it tells `Taken` for a shortcut another app (or another
+/// slot of this process) holds. A shortcut a slot of this very process holds is `Taken` too.
+pub fn probe(keys: &str) -> Result<(), HotkeyError> {
+    let r = set_for(SLOT_PROBE, Some(keys));
+    let _ = set_for(SLOT_PROBE, None);
+    r
+}
+
+/// [`set`] for another slot (`SLOT_*`); each slot holds one shortcut. A slot that does not exist is `Invalid`.
+pub fn set_for(slot: usize, keys: Option<&str>) -> Result<(), HotkeyError> {
+    if slot >= SLOTS {
+        return Err(HotkeyError::Invalid);
+    }
     let parsed = match keys {
         None => None,
         Some(k) => Some(parse(k).ok_or(HotkeyError::Invalid)?),
@@ -105,7 +142,7 @@ pub fn set(keys: Option<&str>) -> Result<(), HotkeyError> {
         return Err(HotkeyError::Taken);
     }
     let (tx, rx) = channel();
-    *h.pending.lock() = Some((parsed, tx));
+    h.pending.lock().push((slot, parsed, tx));
     unsafe {
         let _ = PostMessageW(Some(HWND(h.hwnd as *mut _)), WM_SET, WPARAM(0), LPARAM(0));
     }
@@ -193,5 +230,19 @@ mod tests {
         assert_eq!(set(Some("ctrl-alt-shift-f23")), Ok(()));
         assert_eq!(set(None), Ok(()));
         assert_eq!(set(Some("space")), Err(HotkeyError::Invalid));
+    }
+
+    /// Two slots hold two shortcuts; one that is held is taken for the other slots and the probe, and is free once let go.
+    #[test]
+    fn slots_are_independent() {
+        assert_eq!(set_for(SLOT_NOTIF_OPEN, Some("ctrl-alt-shift-f22")), Ok(()));
+        assert_eq!(set_for(SLOT_NOTIF_DISMISS, Some("ctrl-alt-shift-f21")), Ok(()));
+        assert_eq!(set_for(SLOT_NOTIF_DISMISS, Some("ctrl-alt-shift-f22")), Err(HotkeyError::Taken));
+        assert_eq!(probe("ctrl-alt-shift-f22"), Err(HotkeyError::Taken));
+        assert_eq!(probe("ctrl-alt-shift-f20"), Ok(()));
+        assert_eq!(probe("f20"), Err(HotkeyError::Invalid));
+        assert_eq!(set_for(SLOT_NOTIF_OPEN, None), Ok(()));
+        assert_eq!(set_for(SLOT_NOTIF_DISMISS, None), Ok(()));
+        assert_eq!(set_for(SLOTS, None), Err(HotkeyError::Invalid));
     }
 }
