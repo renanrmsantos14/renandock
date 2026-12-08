@@ -71,6 +71,10 @@ pub const LEND_WAIT_MS: u64 = 3_000;
 pub const LEND_SETTLE_MS: u64 = 1_000;
 /// Waits before lending again after a lending that was ended: after the 1st, 2nd and later ones.
 pub const LEND_RETRY_MS: [u64; 3] = [60_000, 600_000, 3_600_000];
+/// After an Explorer restart a whole monitor is no evidence against the lending for this long: the new taskbar recomputes the work
+/// area after the dock has registered again, and the dock asserts its band again by itself (`rf_win::dock::band`, looks at 0.7 and
+/// 3.2 s, up to three times).
+pub const LEND_RESTART_MS: u64 = 10_000;
 /// How often Explorer is asked whether it reserves a strip of its own while it does (nothing is lent then).
 pub const LEND_LOOK_MS: u64 = 10_000;
 
@@ -243,7 +247,8 @@ pub struct Controller {
     /// Explorer was SEEN to give the dock's whole monitor away while the edge is ours: it reserves no strip of its own there, whatever
     /// it says when asked (the question goes through the tray host's window when that is on, and may not be answered).
     whole_seen: bool,
-    /// A full screen was seen since the work areas were last looked at: what Explorer left behind it is no evidence of `whole_seen`.
+    /// A full screen was seen, or the screens changed, since the work areas were last set: what Explorer left behind is no evidence
+    /// of `whole_seen` (nor against a lending). Kept until a look is answered: a look that is left alone has dealt with nothing.
     after_fullscreen: bool,
     /// The "another toolbar reserves room" line was said already.
     foreign_said: bool,
@@ -414,7 +419,7 @@ impl Controller {
         // a new Explorer knows no toolbar until the dock has registered with it again: the whole monitor it gives away meanwhile
         // says nothing about the lending
         if matches!(self.lend, Lend::On { .. }) {
-            self.lend = Lend::On { since_ms: w.now_ms(), odd_since_ms: None };
+            self.lend = Lend::On { since_ms: w.now_ms() + LEND_RESTART_MS, odd_since_ms: None };
         }
         self.reconcile(w);
     }
@@ -454,6 +459,16 @@ impl Controller {
     /// not refused for the ones before it (a monitor switched off and on would otherwise wait up to a minute for the strip).
     pub fn screens_changed(&mut self, w: &mut dyn HideWorld) {
         self.throttle.reset();
+        // New screens start as whole monitors until Explorer has laid its strips out again and the dock has moved its band: what the
+        // look below finds says nothing about the lending (neither that Explorer reserves no strip, nor that a lent band is not
+        // counted), like what is left behind a full screen.
+        if matches!(self.edge, Edge::Ours) {
+            self.whole_seen = false;
+            self.after_fullscreen = true;
+            if matches!(self.lend, Lend::On { .. }) {
+                self.lend = Lend::On { since_ms: w.now_ms(), odd_since_ms: None };
+            }
+        }
         self.displays_changed(w);
     }
 
@@ -787,6 +802,10 @@ impl Controller {
                 }
                 if w.dock_band_registered() == self.dock_edge {
                     self.lend = Lend::On { since_ms, odd_since_ms: None };
+                    // a lending that held for the longest pause earns a clean record
+                    if now.saturating_sub(since_ms) >= LEND_RETRY_MS[LEND_RETRY_MS.len() - 1] {
+                        self.lend_failures = 0;
+                    }
                     return;
                 }
                 let odd = odd_since_ms.unwrap_or(now);
@@ -928,9 +947,13 @@ impl Controller {
     /// Sets what `plan` changes; with `only`, just that monitor's.
     fn apply_changes(&mut self, w: &mut dyn HideWorld, now: u64, plan: &tbwork::EdgePlan, only: Option<&str>) {
         let changes: Vec<_> = plan.changes().into_iter().filter(|c| only.is_none_or(|id| c.id == id)).collect();
-        let after_fullscreen = only.is_none() && std::mem::take(&mut self.after_fullscreen);
+        // (forgotten only once this look has dealt with what was left behind: not when it is left alone below)
+        let after_fullscreen = only.is_none() && self.after_fullscreen;
         if changes.is_empty() {
             self.band_owed = false;
+            if after_fullscreen {
+                self.after_fullscreen = false;
+            }
             return;
         }
         // A monitor can become ours after the edge was taken (plugged in, its taskbar hidden by a later pass): its own work area is
@@ -966,6 +989,9 @@ impl Controller {
             return;
         }
         self.throttle_said = false;
+        if after_fullscreen {
+            self.after_fullscreen = false;
+        }
         if let Some(r) = retake {
             w.warn(&format!("taskbar: {r}; set again"));
         }

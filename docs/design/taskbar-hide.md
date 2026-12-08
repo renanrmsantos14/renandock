@@ -239,7 +239,8 @@ The answer has two layers:
    the monitor's edge (`dock::system::lend_band`, `tbctl::Lend`). Explorer's own computation is then the monitor less the band:
    the rectangle we hold. Its recomputes change nothing. The lending is checked, not assumed: the band Explorer granted must be the
    dock's strip (a mismatch is tolerated for `LEND_WAIT_MS`), and a whole-monitor retake while it is registered ends it; it is
-   tried again after 1 min, 10 min, 1 h. Every way out of the edge ends it first. Only the primary monitor's band is lent.
+   tried again after 1 min, 10 min, 1 h. A whole monitor found after a full screen or a change of the screens (`WM_DISPLAYCHANGE`)
+   is evidence of neither. Every way out of the edge ends it first. Only the primary monitor's band is lent.
 2. **The symptom, for when 1 is not in force** (the registration does not reach Explorer, other monitors, the user turned auto-hide
    off): the answers above - at once, not after 300 ms and a pause.
 

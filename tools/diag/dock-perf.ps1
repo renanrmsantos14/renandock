@@ -200,15 +200,18 @@ $idleMax = Measure-Cpu $dock '3 parado com janela maximizada' 60
 # 4) o Explorer recalcula a área de trabalho: 10 vezes com 2,5 s entre elas (um episódio como os do registro do notebook) e 30 vezes
 #    em seguida. Mede-se quanto tempo a área de trabalho e a janela maximizada passaram por cima da faixa do dock.
 $held = [D]::Work()[3]
+# (a janela maximizada passa da área de trabalho pela moldura invisível, uns 8 px: a referência dela é o fundo dela em repouso, não
+# o da área de trabalho; contra este ela estaria "por cima" o tempo todo, nos dois lados da comparação)
+$heldJanela = [D]::Rect($hwnd)[3]
 $reserva = $held -lt $mon.Bottom
-Say "[4] faixa do dock: área de trabalho até $held de $($mon.Bottom)$(if (-not $reserva) { ' (SEM RESERVA: o teste da área de trabalho não vale)' })"
+Say "[4] faixa do dock: área de trabalho até $held de $($mon.Bottom), janela em repouso até $heldJanela$(if (-not $reserva) { ' (SEM RESERVA: o teste da área de trabalho não vale)' })"
 [D]::Start($hwnd)
 Start-Sleep 1
 [D]::Poke(10, 2500)
 [D]::Poke(30, 250)
 Start-Sleep 6
 $end = [D]::Stop()
-$w = [D]::Over(1, $held, $end); $j = [D]::Over(2, $held, $end)
+$w = [D]::Over(1, $held, $end); $j = [D]::Over(2, $heldJanela, $end)
 Say "[4] $([D]::Pokes.Count) recálculos em $end ms"
 Say "[4] área de trabalho por cima da faixa: $($w[0]) ms no total, trecho mais longo $($w[1]) ms, $($w[2]) vezes"
 Say "[4] janela maximizada por cima do dock: $($j[0]) ms no total, trecho mais longo $($j[1]) ms, $($j[2]) vezes"

@@ -1176,8 +1176,90 @@ fn an_explorer_restart_does_not_end_the_lending() {
     w.monitors[0].work = NB;
     c.explorer_restarted(&mut w);
     assert_eq!(work_a(&w), NB_HELD);
+    // and the new taskbar gives it away once more, seconds after the dock registered again
+    w.now += 3_200;
+    w.monitors[0].work = NB;
+    c.work_area_changed(&mut w);
+    assert_eq!(work_a(&w), NB_HELD);
     assert!(matches!(c.lend(), Lend::On { .. }), "{:?}", w.lines);
     assert_eq!(w.count("dock.lend:false"), 0);
+}
+
+#[test]
+fn a_lending_that_held_for_an_hour_earns_a_clean_record() {
+    // The user turns the taskbar's hiding off and on now and then: each time ends the lending, and the next one begins after the
+    // FIRST pause again when the one before it held - not after an hour because of what happened days ago.
+    let (mut c, mut w) = autohide_world();
+    on(&mut c, &mut w);
+    for round in 0..4 {
+        w.explorer_autohide = false;
+        w.now += 1_000;
+        c.tick(&mut w);
+        w.now += crate::tbctl::LEND_WAIT_MS;
+        c.tick(&mut w);
+        assert_eq!(c.lend(), Lend::Off, "round {round}");
+        w.explorer_autohide = true;
+        w.explorer_retakes();
+        w.now += crate::tbctl::LEND_RETRY_MS[0];
+        c.tick(&mut w);
+        assert!(matches!(c.lend(), Lend::On { .. }), "round {round}: lent again after the first pause: {:?}", w.lines);
+        // it holds for more than an hour
+        for _ in 0..62 {
+            w.now += 60_000;
+            c.tick(&mut w);
+        }
+    }
+}
+
+#[test]
+fn screens_that_changed_say_nothing_about_the_lending() {
+    // lent: the monitor is switched off and on, and the new screen starts as the whole monitor - that is not the lending's failure
+    let (mut c, mut w) = autohide_world();
+    on(&mut c, &mut w);
+    w.now += 60_000;
+    w.monitors[0].work = NB;
+    c.screens_changed(&mut w);
+    assert_eq!(work_a(&w), NB_HELD);
+    assert!(matches!(c.lend(), Lend::On { .. }), "{:?}", w.lines);
+    assert_eq!(w.count("dock.lend:false"), 0, "{:?}", w.calls);
+    // an Explorer with a strip of its own: the same whole monitor is no reason to lend, not later either
+    let (mut c, mut w) = settled();
+    w.now += 100;
+    w.monitors[0].work = A;
+    c.screens_changed(&mut w);
+    assert_eq!(work_a(&w), [0, 0, 2560, 1362]);
+    for _ in 0..30 {
+        w.now += 1_000;
+        c.tick(&mut w);
+    }
+    assert_eq!(c.lend(), Lend::Off);
+    assert_eq!(w.count("dock.lend"), 0, "{:?}", w.calls);
+}
+
+#[test]
+fn what_explorer_leaves_behind_a_full_screen_says_nothing_when_the_first_look_after_it_was_left_alone() {
+    let (mut c, mut w) = autohide_world();
+    on(&mut c, &mut w);
+    // a fight uses the answers up (inside the settling time: not the lending's failure)
+    for _ in 0..12 {
+        w.now += 50;
+        w.monitors[0].work = NB;
+        c.work_area_changed(&mut w);
+    }
+    assert!(w.lines.iter().any(|l| l.contains("too often")), "{:?}", w.lines);
+    w.fullscreen_active = true;
+    w.now += 1_000;
+    c.tick(&mut w);
+    w.monitors[0].work = NB;
+    w.fullscreen_active = false;
+    // the first looks after the full screen are left alone (no answer left); the one that is answered must still know of it
+    for _ in 0..10 {
+        w.now += 1_000;
+        c.tick(&mut w);
+    }
+    assert_eq!(work_a(&w), NB_HELD, "{:?}", w.lines);
+    assert!(matches!(c.lend(), Lend::On { .. }), "{:?}", w.lines);
+    assert_eq!(w.count("dock.lend:false"), 0, "{:?}", w.calls);
 }
 
 #[test]
