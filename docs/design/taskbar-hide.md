@@ -246,6 +246,10 @@ and clicks on Wi-Fi, volume and battery; a maximised window, 1920x1080, band 64)
 | 1.0.32 | given up, work area set by us | 14.3 to 14.7 s | 4.4 s |
 | band registered AGAIN after it was given up ("lent", never released) | registered, Explorer did not count it | 24.2 s | 5.2 s |
 | band registered at start and never removed (the hide was not confirmed, so the edge was never taken) | registered | 0 ms | 0 ms |
+| **the rule below** (taskbar hidden by us, primary left; the log says `Explorer reserves no strip of its own`) | registered at start, never removed | **0 ms** (15,212 samples, 2 ms apart) | 0 ms |
+
+With the rule, nine clicks (three each on Wi-Fi, volume and battery) covered the dock for 0 ms too, the log has no `took the work
+area back` and no `set too often`, and leaving the dock brings the taskbar and the whole monitor back (`pending_restore` false).
 
 So the registration made at start counts with Explorer and one made again after a removal did not (why is NOT known: the same
 `ABM_NEW`/`ABM_SETPOS`, through the same route). The rule follows what was measured:
@@ -336,7 +340,7 @@ window, hides, shows or messages a window of Explorer's, writes the registry or 
 
 ## What was not run (the real paths)
 
-* The left primary against a real Explorer beyond the notebook's one monitor: a second monitor, the thin dock's band changing
+* The left primary was run on the user's notebook (one monitor; the table above). NOT run against a real Explorer: a second monitor, the thin dock's band changing
   (the dock's own `ABM_SETPOS`), the dock's position or `dock_reserve` changing (the dock registering again), an Explorer restart
   (the dock registering with the new one), sleep and resume, auto-hide turned off in Settings while the hide is on. The work-area watch (`LEFT_WAIT_MS`) is the net under all of them. The CI measurement
   `tools/diag/dock-perf.ps1` forces Explorer's recomputes on a runner and counts the time a maximised window covers the dock.
