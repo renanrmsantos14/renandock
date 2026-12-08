@@ -29,7 +29,7 @@
 //! until a guard is confirmed again.
 
 use crate::statefile::ShellStateFile;
-use crate::tbmodel::{self, Gate, GuardStatus, HideRecord, LiveWindow, MonitorGeom, Refusal, Target, Backoff};
+use crate::tbmodel::{self, Burst, Gate, GuardStatus, HideRecord, LiveWindow, MonitorGeom, Refusal, Target};
 use crate::tbwork::{self, Verdict};
 
 /// How long the host waits for the guard to say it is armed.
@@ -50,14 +50,29 @@ pub const RESTORE_RETRY_LIMIT: u32 = 12;
 pub const EDGE_DOCK_WAIT_MS: u64 = 3_000;
 /// Waits before the next try to take the edge after one that failed (the state file, or a dock that did not let go).
 pub const EDGE_RETRY_MS: [u64; 3] = [5_000, 15_000, 60_000];
-/// Explorer taking a held work area back sooner than this after our last set is a fight (answered with growing pauses); later than
-/// this it is a single recompute of its own (a panel of the dock opened over a maximised window, a flyout, a theme change) and is
-/// answered at once, with the pauses started over. The tests' fight retakes every second.
+/// Explorer taking a held work area back sooner than this after our last set may be a fight (it uses up the answers that are given
+/// at once, `THROTTLE_BURST`); later than this it is a single recompute of its own (a panel of the dock opened over a maximised
+/// window, a flyout, a theme change) and the answers start over.
 pub const FIGHT_MS: u64 = 1_500;
-/// The longest pause between answers while Explorer keeps taking the work area back. A maximised window lies over the dock for as long
-/// as the pause lasts; a minute was seen on a user's PC (1.0.17, clicking the dock's Wi-Fi, volume and battery buttons), so the cap
-/// trades a short flicker every few seconds in a fight for a dock that is never covered for long.
+/// How many retakes in a row are answered AT ONCE. Explorer recomputes the work area two to four times within eight seconds when
+/// its own (auto-hidden) taskbar comes out and goes back - measured on a user's PC over 136 such episodes, the worst 24 retakes in
+/// 213 s (the user's `renandock.log`, December 2026). Retakes closer together than `FIGHT_MS` were answered only after pauses of 2, 4
+/// and 5 seconds, and every answer waited 300 ms: the maximised window lay over the dock meanwhile (1.0.17 to 1.0.32: clicking the
+/// dock's Wi-Fi, volume and battery buttons). Eight covers every episode seen with room to spare; only a loop - Explorer answering
+/// each of our sets - runs them out.
+pub const THROTTLE_BURST: u32 = 8;
+/// The pause between answers once the ones given at once are used up (a real fight): a maximised window lies over the dock for as
+/// long as it lasts, so it is short; a flicker every few seconds is the lesser evil.
 pub const THROTTLE_MAX_MS: u64 = 5_000;
+/// While the dock's band is lent to Explorer (see [`Lend`]): how long the band Explorer granted may differ from the dock's strip (a
+/// band that is being changed takes a moment) before the lending is ended.
+pub const LEND_WAIT_MS: u64 = 3_000;
+/// A whole monitor given away by Explorer this long after the lending began shows that the lending has no effect.
+pub const LEND_SETTLE_MS: u64 = 1_000;
+/// Waits before lending again after a lending that was ended: after the 1st, 2nd and later ones.
+pub const LEND_RETRY_MS: [u64; 3] = [60_000, 600_000, 3_600_000];
+/// How often Explorer is asked whether it reserves a strip of its own while it does (nothing is lent then).
+pub const LEND_LOOK_MS: u64 = 10_000;
 
 /// What the controller needs from the outside. Every method is cheap to fake; the real ones are in `rf-win`.
 pub trait HideWorld {
@@ -107,6 +122,23 @@ pub trait HideWorld {
     /// The hide is over: the dock registers its band with Explorer again and places itself from the work area. Does not wait. Safe
     /// to call when nothing was taken.
     fn dock_give_back_edge(&mut self);
+    /// Read-only: does Explorer reserve NO strip of its own on the dock's monitor (its taskbar hides itself, as the host sets it while
+    /// the hide is in force)? Then the work area Explorer computes is the whole monitor less the registered toolbars - and with the
+    /// dock's registration given up, the whole monitor: every recompute of its own takes our work area away. False when it is not
+    /// known (and in every world that does not say).
+    fn explorer_keeps_no_strip(&mut self) -> bool {
+        false
+    }
+    /// The edge stays taken (the dock is placed from the monitor's edge) and the dock holds (`true`) or gives up again (`false`) its
+    /// desktop-toolbar registration with Explorer for its strip all the same. Does not wait. [`HideWorld::dock_give_back_edge`] ends
+    /// it, too.
+    fn dock_lend_band(&mut self, on: bool) {
+        let _ = on;
+    }
+    /// Read-only: the band Explorer granted the dock's registration, `None` while it holds none.
+    fn dock_band_registered(&mut self) -> Option<[i32; 4]> {
+        None
+    }
     fn load_state(&mut self) -> ShellStateFile;
     fn save_state(&mut self, f: &ShellStateFile) -> Result<(), String>;
     /// Is `renandock-shellguard.exe` where it is expected?
@@ -143,6 +175,25 @@ pub enum Edge {
     Ours,
 }
 
+/// The dock's band while the edge is ours AND Explorer reserves no strip of its own (its taskbar hides itself).
+///
+/// The work area we hold is then the monitor less the dock's band, and what Explorer computes by itself is the whole monitor: nothing
+/// is registered with it. Every recompute of its own (its taskbar coming out of hiding and going back, a panel of the dock opening,
+/// every half hour by the clock) therefore gave the whole monitor to the maximised windows, over the dock, until we set the work
+/// area again - the fault seen from 1.0.7 (when the host began to switch the taskbar to hide itself) to 1.0.32. So the band is LENT:
+/// the dock registers it with Explorer again while it stays placed from the monitor's edge. Explorer's own work area is then the one
+/// we hold, and a recompute changes nothing.
+///
+/// It is only right while Explorer reserves nothing itself (a strip of its own plus the dock's band would be two strips), so it is
+/// begun on Explorer's word (`explorer_keeps_no_strip`), checked by reading the band it granted, and ended when that is not the
+/// dock's strip or when Explorer gives the whole monitor away all the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lend {
+    Off,
+    /// Lent since `since_ms`; the granted band has not been the dock's strip since `odd_since_ms`.
+    On { since_ms: u64, odd_since_ms: Option<u64> },
+}
+
 pub struct Controller {
     host_pid: u32,
     host_start: u64,
@@ -160,7 +211,7 @@ pub struct Controller {
     /// 60 seconds. `None` while a guard is confirmed or none was wanted yet.
     guard_fault: Option<Refusal>,
     guard_confirmed_ms: u64,
-    throttle: Backoff,
+    throttle: Burst,
     /// The work area this controller last set for each monitor it changed (monitor id, rectangle): a work area that is one of them
     /// is ours (`tbwork::plan_edge_held`). Forgotten when the edge is given back and when the user's rectangles are put back.
     held: Vec<(String, [i32; 4])>,
@@ -186,6 +237,14 @@ pub struct Controller {
     dock_edge: Option<[i32; 4]>,
     edge_failures: usize,
     next_edge_try_ms: u64,
+    lend: Lend,
+    lend_failures: usize,
+    next_lend_try_ms: u64,
+    /// Explorer was SEEN to give the dock's whole monitor away while the edge is ours: it reserves no strip of its own there, whatever
+    /// it says when asked (the question goes through the tray host's window when that is on, and may not be answered).
+    whole_seen: bool,
+    /// A full screen was seen since the work areas were last looked at: what Explorer left behind it is no evidence of `whole_seen`.
+    after_fullscreen: bool,
     /// The "another toolbar reserves room" line was said already.
     foreign_said: bool,
     /// The last restore did not complete: it is tried again on the timer until it does (or the retries run out).
@@ -208,9 +267,9 @@ impl Controller {
             next_guard_try_ms: 0,
             guard_fault: None,
             guard_confirmed_ms: 0,
-            // Explorer may recompute the work area whenever it likes: give it back at once, then after 2 and 4 seconds, and at most
+            // Explorer may recompute the work area whenever it likes: it is set again at once, THROTTLE_BURST times in a row, and
             // every THROTTLE_MAX_MS while it keeps taking it.
-            throttle: Backoff::new(2_000, THROTTLE_MAX_MS),
+            throttle: Burst::new(THROTTLE_BURST, THROTTLE_MAX_MS),
             held: Vec::new(),
             throttle_said: false,
             last_set_ms: None,
@@ -223,6 +282,11 @@ impl Controller {
             dock_edge: None,
             edge_failures: 0,
             next_edge_try_ms: 0,
+            lend: Lend::Off,
+            lend_failures: 0,
+            next_lend_try_ms: 0,
+            whole_seen: false,
+            after_fullscreen: false,
             foreign_said: false,
             restore_pending: false,
             restore_attempts: 0,
@@ -247,6 +311,11 @@ impl Controller {
     /// Where the taking of the bottom edge stands.
     pub fn edge(&self) -> Edge {
         self.edge
+    }
+
+    /// Whether the dock's band is registered with Explorer while the edge is ours.
+    pub fn lend(&self) -> Lend {
+        self.lend
     }
 
     /// The dock was told to let go of its band and has not yet: the host asks for a quicker look than the once-a-second tick.
@@ -342,6 +411,11 @@ impl Controller {
             self.hidden.retain(|t| tbmodel::judge(t, &live) == tbmodel::Verdict::Valid);
             self.refresh_bars(&live);
         }
+        // a new Explorer knows no toolbar until the dock has registered with it again: the whole monitor it gives away meanwhile
+        // says nothing about the lending
+        if matches!(self.lend, Lend::On { .. }) {
+            self.lend = Lend::On { since_ms: w.now_ms(), odd_since_ms: None };
+        }
         self.reconcile(w);
     }
 
@@ -389,7 +463,7 @@ impl Controller {
     }
 
     /// The work area was changed by someone (Explorer recomputes it when a toolbar changes): while the edge is ours it is set again,
-    /// with growing pauses (`Backoff`).
+    /// at once (`Burst`).
     pub fn work_area_changed(&mut self, w: &mut dyn HideWorld) {
         if self.want && !self.hidden.is_empty() {
             self.drive_edge(w);
@@ -467,6 +541,7 @@ impl Controller {
             if matches!(self.edge, Edge::Releasing { .. }) {
                 self.edge = Edge::Releasing { since_ms: w.now_ms() };
             }
+            self.after_fullscreen = true;
             self.hold_primary_beside_fullscreen(w);
             return;
         }
@@ -517,6 +592,7 @@ impl Controller {
         self.dock_edge = None;
         self.edge = Edge::Free;
         self.held.clear();
+        self.forget_lend();
         self.edge_failures = 0;
         self.next_edge_try_ms = 0;
     }
@@ -634,6 +710,7 @@ impl Controller {
             if matches!(self.edge, Edge::Releasing { .. }) {
                 self.edge = Edge::Releasing { since_ms: now };
             }
+            self.after_fullscreen = true;
             self.hold_primary_beside_fullscreen(w);
             return;
         }
@@ -676,6 +753,69 @@ impl Controller {
             Edge::Releasing { .. } => self.continue_release(w, now),
             Edge::Ours => self.hold_edge(w, now),
         }
+        self.drive_lend(w, now);
+    }
+
+    /// The lending of the dock's band to Explorer while the edge is ours (see [`Lend`]): begun when Explorer reserves no strip of its
+    /// own, watched while it lasts.
+    fn drive_lend(&mut self, w: &mut dyn HideWorld, now: u64) {
+        if !matches!(self.edge, Edge::Ours) {
+            return;
+        }
+        let band = self.band_px.is_some_and(|t| t > 0);
+        match self.lend {
+            Lend::Off => {
+                if !band || self.dock_edge.is_none() || now < self.next_lend_try_ms {
+                    return;
+                }
+                let whole_seen = std::mem::take(&mut self.whole_seen);
+                if !whole_seen && !w.explorer_keeps_no_strip() {
+                    // (asked again now and then, not on every tick: it is a question to another process)
+                    self.next_lend_try_ms = now + LEND_LOOK_MS;
+                    return;
+                }
+                w.dock_lend_band(true);
+                self.lend = Lend::On { since_ms: now, odd_since_ms: None };
+                w.warn("taskbar: Explorer reserves no strip of its own; the dock registers its band with it again, so that the work area Explorer computes is the one we hold");
+            }
+            Lend::On { since_ms, odd_since_ms } => {
+                if !band {
+                    // the dock reserves nothing any more: there is nothing to lend, and that is nobody's failure
+                    w.dock_lend_band(false);
+                    self.lend = Lend::Off;
+                    return;
+                }
+                if w.dock_band_registered() == self.dock_edge {
+                    self.lend = Lend::On { since_ms, odd_since_ms: None };
+                    return;
+                }
+                let odd = odd_since_ms.unwrap_or(now);
+                if now.saturating_sub(odd) >= LEND_WAIT_MS {
+                    self.end_lend(w, now, "Explorer did not grant the dock's own strip (it reserves room of its own again, or the registration was refused)");
+                } else {
+                    self.lend = Lend::On { since_ms, odd_since_ms: Some(odd) };
+                }
+            }
+        }
+    }
+
+    /// The lending did not do what it is for: the dock gives the registration up again and it is tried again after a growing pause.
+    fn end_lend(&mut self, w: &mut dyn HideWorld, now: u64, why: &str) {
+        w.dock_lend_band(false);
+        self.lend = Lend::Off;
+        let pause = LEND_RETRY_MS[self.lend_failures.min(LEND_RETRY_MS.len() - 1)];
+        self.next_lend_try_ms = now + pause;
+        self.lend_failures += 1;
+        w.warn(&format!("taskbar: {why}; the dock gives its registration up again and the work area is held by setting it (lent again in {} s at the earliest)", pause / 1_000));
+    }
+
+    /// The edge is given back (the dock registers its band by itself again): nothing is lent, and the next taking starts afresh.
+    fn forget_lend(&mut self) {
+        self.whole_seen = false;
+        self.after_fullscreen = false;
+        self.lend = Lend::Off;
+        self.lend_failures = 0;
+        self.next_lend_try_ms = 0;
     }
 
     /// The dock was told to let go: when it has - and the work area shows that Explorer took the removal - the work areas are set; when
@@ -695,7 +835,8 @@ impl Controller {
             w.dock_give_back_edge();
             self.dock_edge = None;
             self.edge = Edge::Free;
-        self.held.clear();
+            self.held.clear();
+            self.forget_lend();
             self.fail_edge(now);
         }
     }
@@ -787,6 +928,7 @@ impl Controller {
     /// Sets what `plan` changes; with `only`, just that monitor's.
     fn apply_changes(&mut self, w: &mut dyn HideWorld, now: u64, plan: &tbwork::EdgePlan, only: Option<&str>) {
         let changes: Vec<_> = plan.changes().into_iter().filter(|c| only.is_none_or(|id| c.id == id)).collect();
+        let after_fullscreen = only.is_none() && std::mem::take(&mut self.after_fullscreen);
         if changes.is_empty() {
             self.band_owed = false;
             return;
@@ -796,15 +938,15 @@ impl Controller {
         if !self.write_down_originals(w, plan) {
             return;
         }
-        // Explorer may recompute the work area whenever it likes; answering every time could fight it for ever. (The dock's own change
-        // of its band is not Explorer's doing: the thin dock changes it as windows are maximised and restored, never faster than
-        // every two seconds, and the work area must be the one the dock stands under at every one of them.)
+        // Explorer may recompute the work area whenever it likes; it is answered at once, but answering a loop for ever would fight
+        // it for ever, so the answers in a row are counted (`THROTTLE_BURST`). (The dock's own change of its band is not Explorer's
+        // doing: the thin dock changes it as windows are maximised and restored, never faster than every two seconds, and the work
+        // area must be the one the dock stands under at every one of them.)
         let band_changed = std::mem::take(&mut self.band_owed);
         // A changing dock band is exempt only when Explorer has not also reset a previously held work area.
         let explorer_reset = changes.iter().any(|c| self.held.iter().any(|(id, rect)| *id == c.id && *rect != c.from));
-        // A retake long after our last set is no fight: the pauses start over and it is answered now. Without this, a dock panel opened
-        // every few seconds over a maximised window used up the slots, and the timer's own looks kept the pauses growing to a minute,
-        // with the maximised window over the dock all that time.
+        // A retake long after our last set is no fight: the count starts over. Without this, a dock panel opened every few seconds
+        // over a maximised window used up the answers, and the maximised window lay over the dock until they came back.
         let since_set = if explorer_reset { self.last_set_ms.take().map(|t| now.saturating_sub(t)) } else { None };
         if since_set.is_some_and(|ms| ms >= FIGHT_MS) {
             self.throttle.reset();
@@ -836,6 +978,21 @@ impl Controller {
                 }
                 Err(e) => w.warn(&format!("taskbar: a work area could not be set: {e}")),
             }
+        }
+        // Explorer gave the dock's whole monitor away (not beside a full screen, where it does so for its own reasons): it reserves no
+        // strip of its own there, so the band may be lent (`drive_lend`). And when it is lent already, registered as the dock's strip,
+        // the registration does not reach Explorer (or is not counted): the lending is ended; the sets above hold the work area.
+        let gave_whole = |p: &tbwork::MonitorPlan| changes.iter().any(|c| c.id == p.id && c.from == p.rect);
+        let whole = only.is_none() && plan.primary().is_some_and(gave_whole);
+        if !whole || after_fullscreen || !matches!(self.edge, Edge::Ours) {
+            return;
+        }
+        let Lend::On { since_ms, .. } = self.lend else {
+            self.whole_seen = true;
+            return;
+        };
+        if explorer_reset && now.saturating_sub(since_ms) >= LEND_SETTLE_MS && w.dock_band_registered() == self.dock_edge {
+            self.end_lend(w, now, "Explorer gave the whole monitor away although the dock's band is registered with it");
         }
     }
 
@@ -923,6 +1080,13 @@ impl Controller {
         if failed > 0 {
             return Err(format!("{failed} window(s) could not be shown"));
         }
+        // A lent band is given up first, so that the dock registers its band anew after the user's work areas are back (see below).
+        // It is asked for, not waited for: a dock that is still registered when they are back keeps its band, and Explorer moves it
+        // above the taskbar that is shown again, as it does for any toolbar.
+        if matches!(self.lend, Lend::On { .. }) {
+            w.dock_lend_band(false);
+        }
+        self.forget_lend();
         // Work areas next, from the rectangles written down before they were changed - checked against the monitors as they are now:
         // the screen may have changed in between (a resolution, a scale, a monitor that went), and a rectangle of the old screen
         // applied blindly lands on whatever monitor is nearest. The taskbars are read again, now that they are shown.
@@ -950,7 +1114,7 @@ impl Controller {
                 w.dock_give_back_edge();
             }
             self.edge = Edge::Free;
-        self.held.clear();
+            self.held.clear();
             self.edge_failures = 0;
             self.next_edge_try_ms = 0;
         }

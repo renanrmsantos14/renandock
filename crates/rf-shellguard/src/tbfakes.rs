@@ -77,6 +77,16 @@ pub struct FakeWorld {
     pub dock_band: Option<i32>,
     /// The band the dock registers again when it is given the edge back.
     pub dock_wants_band: Option<i32>,
+    /// Explorer's taskbar hides itself: it reserves no strip, so the work area Explorer computes is the whole monitor less the band
+    /// of a registered dock. (`explorer_retakes` is what such an Explorer does whenever it likes.)
+    pub explorer_autohide: bool,
+    /// The dock's registration is lent to Explorer while the edge is taken (`dock_lend_band`).
+    pub dock_lent: bool,
+    /// A lent registration does not reach Explorer (lost on the way through the tray host): the dock believes it is registered and
+    /// Explorer computes the work area without it.
+    pub lend_lost: bool,
+    /// Explorer does not say whether its taskbar hides itself (the question is lost on its way, like a lost registration).
+    pub strip_question_lost: bool,
     pub monitors: Vec<MonitorGeom>,
     pub work_sets: Vec<[i32; 4]>,
     pub work_fails: bool,
@@ -120,6 +130,10 @@ impl FakeWorld {
             dock_looks: 0,
             dock_band: None,
             dock_wants_band: None,
+            explorer_autohide: false,
+            dock_lent: false,
+            lend_lost: false,
+            strip_question_lost: false,
             monitors: vec![],
             work_sets: vec![],
             work_fails: false,
@@ -144,13 +158,29 @@ impl FakeWorld {
     }
 
     /// Explorer computes the primary monitor's work area from its toolbars: the taskbar's strip if it is shown OR hidden (a hidden
-    /// taskbar keeps its strip), less the dock's band when one is registered.
+    /// taskbar keeps its strip; one that hides itself has none), less the dock's band when one is registered.
     pub fn explorer_recomputes(&mut self, band: Option<i32>) {
         let bar = self.desktop.borrow().iter().find(|w| w.class == PRIMARY).map(|w| w.rect);
+        let autohide = self.explorer_autohide;
         if let (Some(bar), Some(m)) = (bar, self.monitors.iter_mut().find(|m| m.primary)) {
-            let strip = crate::tbwork::without_strip(m.rect, bar);
+            let strip = if autohide { m.rect } else { crate::tbwork::without_strip(m.rect, bar) };
             m.work = band.map_or(strip, |t| crate::tbwork::monitor_less_band(strip, t));
         }
+    }
+
+    /// The band Explorer counts for the dock: the lent one's thickness, unless the registration never reached it.
+    fn lent_thickness(&self) -> Option<i32> {
+        if !self.dock_lent || self.lend_lost {
+            return None;
+        }
+        self.dock_edge.map(|e| e[3] - e[1]).filter(|t| *t > 0)
+    }
+
+    /// Explorer recomputes the primary monitor's work area by itself, as it does whenever it likes (its taskbar coming out of hiding
+    /// and going back, a panel opening): with a taskbar that hides itself that is the whole monitor less a registered band.
+    pub fn explorer_retakes(&mut self) {
+        let band = self.lent_thickness().or(self.dock_band);
+        self.explorer_recomputes(band);
     }
 
     pub fn pos(&self, prefix: &str) -> Option<usize> {
@@ -255,8 +285,34 @@ impl HideWorld for FakeWorld {
         }
         ready
     }
+    fn explorer_keeps_no_strip(&mut self) -> bool {
+        self.explorer_autohide && !self.strip_question_lost
+    }
+    fn dock_lend_band(&mut self, on: bool) {
+        self.calls.push(format!("dock.lend:{on}"));
+        self.dock_lent = on;
+        // Explorer takes the registration (or its removal) and computes the work area anew - unless it never hears of either
+        if !self.lend_lost {
+            self.explorer_retakes();
+        }
+    }
+    fn dock_band_registered(&mut self) -> Option<[i32; 4]> {
+        if !self.dock_lent {
+            return None;
+        }
+        let edge = self.dock_edge?;
+        if self.explorer_autohide || self.lend_lost {
+            return Some(edge);
+        }
+        // an Explorer with a strip of its own grants the band above that strip
+        let bar = self.desktop.borrow().iter().find(|w| w.class == PRIMARY).map(|w| w.rect)?;
+        let m = self.monitors.iter().find(|m| m.primary)?;
+        let strip = crate::tbwork::without_strip(m.rect, bar);
+        Some([strip[0], strip[3] - (edge[3] - edge[1]), strip[2], strip[3]])
+    }
     fn dock_give_back_edge(&mut self) {
         self.calls.push("dock.give".into());
+        self.dock_lent = false;
         self.dock_edge = None;
         self.dock_band = self.dock_wants_band;
         self.explorer_recomputes(self.dock_band);

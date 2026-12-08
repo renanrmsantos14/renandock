@@ -3,7 +3,7 @@
 //! the hide is not confirmed".
 
 use crate::statefile::WorkAreaRec;
-use crate::tbctl::{Controller, EDGE_DOCK_WAIT_MS, EDGE_RETRY_MS, Edge, RESTORE_RETRY_BASE_MS, Status};
+use crate::tbctl::{Controller, EDGE_DOCK_WAIT_MS, EDGE_RETRY_MS, Edge, Lend, RESTORE_RETRY_BASE_MS, Status};
 use crate::tbfakes::*;
 use crate::tbmodel::{GuardStatus, MonitorGeom, PRIMARY, Refusal, SECONDARY};
 use std::cell::RefCell;
@@ -344,19 +344,29 @@ fn a_settled_edge_is_quiet_on_every_tick() {
 }
 
 #[test]
-fn explorer_taking_the_strip_back_is_answered_a_few_times_and_then_left_alone() {
+fn explorer_taking_the_strip_back_is_answered_at_once_and_only_a_loop_is_slowed_down() {
     let (mut c, mut w) = world(true);
     on(&mut c, &mut w);
     let first = w.work_sets.len();
     assert_eq!(first, 2, "both monitors, in one go");
-    for _ in 0..8 {
-        // Explorer recomputes: the strip is back
+    // An episode as measured on a user's PC: Explorer recomputes four times within a few seconds. Every one is answered at once (a
+    // pause after the first left the maximised window over the dock for most of the episode).
+    for i in 0..4 {
         w.monitors[0].work = [0, 0, 2560, 1392];
         w.now += 1_000;
         c.work_area_changed(&mut w);
+        assert_eq!(work_a(&w), [0, 0, 2560, 1362], "retake {i}");
     }
-    // answered after 1, 3 and 7 s (pauses of 2 and 4 s), not every second
-    assert_eq!(w.work_sets.len(), first + 3, "{:?}", w.work_sets);
+    assert!(!w.lines.iter().any(|l| l.contains("too often")), "{:?}", w.lines);
+    // A loop - Explorer answers every set with one of its own, ten times a second - is not followed for ever.
+    let before = w.work_sets.len();
+    for _ in 0..40 {
+        w.monitors[0].work = [0, 0, 2560, 1392];
+        w.now += 100;
+        c.work_area_changed(&mut w);
+    }
+    let answered = w.work_sets.len() - before;
+    assert!((3..=crate::tbctl::THROTTLE_BURST as usize).contains(&answered), "{answered} answers to 40 retakes in 4 s");
     assert!(w.lines.iter().any(|l| l.contains("too often")));
     // and a few seconds later it is answered again: a maximised window is never under the dock for long
     w.now += crate::tbctl::THROTTLE_MAX_MS;
@@ -370,13 +380,15 @@ fn explorer_recomputing_now_and_then_is_answered_at_once_every_time() {
     // recomputes the work area once each time, seconds apart. That is no fight; every one is answered at once, or the maximised window
     // covers the dock until the pauses run out (they grew to a minute on a user's PC).
     let (mut c, mut w) = settled();
-    for i in 0..10 {
+    // (more of them, and closer together, than the answers given at once and their refill cover: only the count starting over
+    // after `FIGHT_MS` answers them all)
+    for i in 0..60 {
         w.monitors[0].work = [0, 0, 2560, 1392];
-        w.now += 3_000;
+        w.now += 1_600;
         c.work_area_changed(&mut w);
         assert_eq!(work_a(&w), [0, 0, 2560, 1362], "retake {i} at {} ms", w.now);
         // the timer looks again in between: a held area is quiet
-        w.now += 1_000;
+        w.now += 400;
         c.tick(&mut w);
     }
     assert!(!w.lines.iter().any(|l| l.contains("too often")), "{:?}", w.lines);
@@ -387,32 +399,33 @@ fn a_display_change_after_explorer_was_throttled_sets_the_work_area_again_at_onc
     // The monitor is switched off and on: the sets around it used up the slots, and the new screen's work area (the taskbar strip
     // reserved again) must not wait a minute for them to run out.
     let (mut c, mut w) = settled();
-    for _ in 0..8 {
+    for _ in 0..40 {
         w.monitors[0].work = [0, 0, 2560, 1392];
-        w.now += 1_000;
+        w.now += 100;
         c.work_area_changed(&mut w);
     }
     assert!(w.lines.iter().any(|l| l.contains("too often")));
     w.monitors[0].work = [0, 0, 2560, 1392];
-    w.now += 1_000;
+    w.now += 100;
     c.screens_changed(&mut w);
     assert_eq!(work_a(&w), [0, 0, 2560, 1362]);
-    // Explorer recomputing after it is still answered, and still limited
+    // Explorer recomputing after it is still answered, and a loop is still limited
     let before = w.work_sets.len();
-    for _ in 0..8 {
+    for _ in 0..40 {
         w.monitors[0].work = [0, 0, 2560, 1392];
-        w.now += 1_000;
+        w.now += 100;
         c.work_area_changed(&mut w);
     }
-    assert_eq!(w.work_sets.len(), before + 2, "after 2 and 6 s, not every second: {:?}", w.work_sets);
+    let answered = w.work_sets.len() - before;
+    assert!((3..=crate::tbctl::THROTTLE_BURST as usize).contains(&answered), "{answered} answers to 40 retakes in 4 s: {:?}", w.work_sets);
 }
 
 #[test]
 fn the_look_again_after_an_explorer_restart_does_not_free_the_throttle() {
     let (mut c, mut w) = settled();
-    for _ in 0..8 {
+    for _ in 0..40 {
         w.monitors[0].work = [0, 0, 2560, 1392];
-        w.now += 1_000;
+        w.now += 100;
         c.work_area_changed(&mut w);
     }
     let before = w.work_sets.len();
@@ -479,14 +492,14 @@ fn explorer_taking_the_work_area_back_is_still_throttled_after_the_docks_own_cha
         c.set_band(&mut w, Some(band));
         assert_eq!(work_a(&w)[3], 1440 - band, "{i}");
     }
-    // now Explorer fights: the answers are limited as ever (the dock's own sets did not use up the slots)
+    // now Explorer fights: the answers are limited as ever, and all of them are there (the dock's own sets used none of them up)
     let before = w.work_sets.len();
-    for _ in 0..8 {
+    for _ in 0..40 {
         w.monitors[0].work = [0, 0, 2560, 1392];
-        w.now += 1_000;
+        w.now += 100;
         c.work_area_changed(&mut w);
     }
-    assert_eq!(w.work_sets.len(), before + 3, "{:?}", w.work_sets);
+    assert_eq!(w.work_sets.len(), before + crate::tbctl::THROTTLE_BURST as usize, "{:?}", w.work_sets);
     assert!(w.lines.iter().any(|l| l.contains("too often")));
 }
 
@@ -876,7 +889,7 @@ fn fullscreen_on_any_monitor_leaves_parked_secondary_and_work_areas_alone_777() 
 }
 
 #[test]
-fn single_monitor_parked_taskbar_recovers_lost_band_soon_and_then_at_most_once_per_minute() {
+fn single_monitor_parked_taskbar_recovers_lost_band_at_once_and_then_every_few_seconds_at_most() {
     let (mut c, mut w) = world(true);
     w.monitors.truncate(1);
     w.desktop.borrow_mut().retain(|bar| bar.class == PRIMARY);
@@ -887,22 +900,23 @@ fn single_monitor_parked_taskbar_recovers_lost_band_soon_and_then_at_most_once_p
     c.tick(&mut w);
     assert_eq!(work_a(&w), [0, 0, 2560, 1362]);
     let before = w.work_sets.len();
-    // Explorer takes the band back once: it is ours again two seconds later, not a minute later (issues 883, 888)
+    // Explorer takes the band back once: it is ours again at that look, not a minute later (issues 883, 888)
     w.now += 1_000;
     w.monitors[0].work = A;
     c.tick(&mut w);
+    assert_eq!(work_a(&w), [0, 0, 2560, 1362]);
     w.now += 1_000;
     c.tick(&mut w);
     assert_eq!(work_a(&w), [0, 0, 2560, 1362]);
     assert_eq!(w.work_sets.len(), before + 1);
-    // it keeps taking it every second for ten minutes: the answers come further apart and then once every THROTTLE_MAX_MS at most
+    // it keeps taking it every second for ten minutes: the first ones are answered at once, then once every THROTTLE_MAX_MS at most
     for _ in 0..600 {
         w.now += 1_000;
         w.monitors[0].work = A;
         c.tick(&mut w);
     }
     let answers = w.work_sets.len() - before;
-    let most = 600_000 / crate::tbctl::THROTTLE_MAX_MS as usize + 2;
+    let most = 600_000 / crate::tbctl::THROTTLE_MAX_MS as usize + crate::tbctl::THROTTLE_BURST as usize + 2;
     assert!((most - 10..=most).contains(&answers), "{answers} answers in ten minutes");
 }
 
@@ -926,4 +940,263 @@ fn fullscreen_on_a_secondary_only_keeps_the_primarys_work_area_and_leaves_the_re
     assert_eq!(work_a(&w), held_a, "the primary's work area is set again");
     assert_eq!(work_b(&w), B, "the monitor in full screen is left alone");
     assert_eq!(w.count("hide:"), hides, "nothing is hidden again during full screen");
+}
+
+// ---------------------------------------------------------------- an Explorer whose taskbar hides itself (the fault of 1.0.7 to 1.0.32)
+
+const NB: [i32; 4] = [0, 0, 1920, 1080];
+const NB_HELD: [i32; 4] = [0, 0, 1920, 1016];
+
+/// The user's notebook: one 1920 x 1080 monitor; the taskbar (54 px) is hidden by us and set to hide itself by the host, so Explorer
+/// reserves nothing for it; the dock's band is 64 px.
+fn autohide_world() -> (Controller, FakeWorld) {
+    let c = Controller::new(HOST_PID, HOST_START).with_band(Some(64));
+    let mut w = FakeWorld::new(Rc::new(RefCell::new(vec![window(0x1001, PRIMARY, [0, 1026, 1920, 1080])])));
+    w.explorer_autohide = true;
+    w.monitors = vec![MonitorGeom { id: "A".into(), rect: NB, work: NB_HELD, primary: true }];
+    w.dock_band = Some(64);
+    w.dock_wants_band = Some(64);
+    (c, w)
+}
+
+fn retaken(w: &FakeWorld) -> usize {
+    w.lines.iter().filter(|l| l.contains("took the work area back")).count()
+}
+
+#[test]
+fn with_a_taskbar_that_hides_itself_the_docks_band_is_lent_and_explorers_recomputes_change_nothing() {
+    // The cause of the maximised window over the dock: Explorer's own work area was the whole monitor (nothing of ours registered
+    // with it), so each of its recomputes took ours away. With the band lent its own work area IS ours.
+    let (mut c, mut w) = autohide_world();
+    on(&mut c, &mut w);
+    assert_eq!(c.edge(), Edge::Ours);
+    assert!(matches!(c.lend(), Lend::On { .. }), "{:?}", w.calls);
+    in_order(&w, &["dock.take:0,1016,1920,1080", "work:0,0,1920,1016", "dock.lend:true"]);
+    assert_eq!(work_a(&w), NB_HELD);
+    let sets = w.work_sets.len();
+    // a working day of Explorer recomputing whenever it likes, the timer and the broadcasts looking in between
+    for i in 0..2_000u64 {
+        w.explorer_retakes();
+        assert_eq!(work_a(&w), NB_HELD, "recompute {i}: the dock is never covered, not even until the next look");
+        w.now += 100 + (i % 7) * 900;
+        c.work_area_changed(&mut w);
+        c.tick(&mut w);
+    }
+    assert_eq!(w.work_sets.len(), sets, "nothing had to be set again");
+    assert_eq!((retaken(&w), w.count("dock.lend:false")), (0, 0), "{:?}", w.lines);
+    assert!(matches!(c.lend(), Lend::On { .. }));
+}
+
+#[test]
+fn an_explorer_that_does_not_say_it_hides_its_taskbar_is_believed_by_what_it_does() {
+    // The question "does your taskbar hide itself?" is not answered. The whole monitor Explorer gives away when the dock lets go of
+    // its band says it instead: the band is lent from the first look on, and no later recompute takes anything.
+    let (mut c, mut w) = autohide_world();
+    w.strip_question_lost = true;
+    on(&mut c, &mut w);
+    assert_eq!(c.edge(), Edge::Ours);
+    assert!(matches!(c.lend(), Lend::On { .. }), "{:?}", w.lines);
+    assert_eq!(work_a(&w), NB_HELD);
+    let sets = w.work_sets.len();
+    for i in 0..500u64 {
+        w.now += 100 + (i % 5) * 1_300;
+        w.explorer_retakes();
+        assert_eq!(work_a(&w), NB_HELD, "recompute {i}");
+        c.work_area_changed(&mut w);
+        c.tick(&mut w);
+    }
+    assert_eq!((w.work_sets.len(), retaken(&w)), (sets, 0));
+}
+
+#[test]
+fn the_thin_docks_band_changes_keep_the_band_lent() {
+    let (mut c, mut w) = autohide_world();
+    on(&mut c, &mut w);
+    for (i, band) in [20, 64, 20, 64].into_iter().enumerate() {
+        w.now += 2_000;
+        c.set_band(&mut w, Some(band));
+        assert_eq!(work_a(&w), [0, 0, 1920, 1080 - band], "flip {i}");
+        w.explorer_retakes();
+        assert_eq!(work_a(&w), [0, 0, 1920, 1080 - band], "Explorer's own idea after flip {i}");
+        w.now += 1_000;
+        c.tick(&mut w);
+    }
+    assert!(matches!(c.lend(), Lend::On { .. }));
+    assert_eq!(w.count("dock.lend:"), 1, "{:?}", w.calls);
+}
+
+#[test]
+fn a_lent_band_that_does_not_reach_explorer_is_given_up_and_every_retake_is_answered_at_once() {
+    // The registration is lost on its way (the tray host stands between the dock and Explorer): Explorer goes on giving the whole
+    // monitor away. The lending is ended, and what is left is the answer at once - an episode as measured (four recomputes in eight
+    // seconds) never leaves the dock covered until the next look.
+    let (mut c, mut w) = autohide_world();
+    w.lend_lost = true;
+    on(&mut c, &mut w);
+    assert!(matches!(c.lend(), Lend::On { .. }));
+    for (i, gap) in [5_000u64, 2_600, 2_400, 2_600, 1_800_000, 5_000].into_iter().enumerate() {
+        w.now += gap;
+        w.explorer_retakes();
+        assert_eq!(work_a(&w), NB, "Explorer gives the whole monitor away ({i})");
+        c.work_area_changed(&mut w);
+        assert_eq!(work_a(&w), NB_HELD, "answered at that look ({i})");
+    }
+    assert_eq!(c.lend(), Lend::Off);
+    assert!(w.lines.iter().any(|l| l.contains("although the dock's band is registered")), "{:?}", w.lines);
+    assert!(!w.lines.iter().any(|l| l.contains("too often")), "{:?}", w.lines);
+    // it is tried again after growing pauses, not on every tick
+    let tries = w.count("dock.lend:true");
+    assert!((2..=3).contains(&tries), "{tries} tries in half an hour: {:?}", w.calls.iter().filter(|c| c.starts_with("dock.lend")).collect::<Vec<_>>());
+}
+
+#[test]
+fn an_explorer_with_a_strip_of_its_own_is_lent_nothing() {
+    let (mut c, mut w) = settled();
+    for _ in 0..120 {
+        w.now += 1_000;
+        c.tick(&mut w);
+    }
+    assert_eq!(c.lend(), Lend::Off);
+    assert_eq!(w.count("dock.lend"), 0, "{:?}", w.calls);
+}
+
+#[test]
+fn a_lent_band_that_explorer_grants_somewhere_else_is_given_up() {
+    // The user switches the taskbar's hiding off in Settings: Explorer reserves its strip again and moves the dock's band above it.
+    // Two strips would be reserved, so the lending ends (after a moment: a band that is being changed is granted late).
+    let (mut c, mut w) = autohide_world();
+    on(&mut c, &mut w);
+    w.explorer_autohide = false;
+    w.now += 1_000;
+    c.tick(&mut w);
+    assert!(matches!(c.lend(), Lend::On { odd_since_ms: Some(_), .. }));
+    w.now += crate::tbctl::LEND_WAIT_MS;
+    c.tick(&mut w);
+    assert_eq!(c.lend(), Lend::Off);
+    assert_eq!(w.count("dock.lend:false"), 1);
+    // and it is not lent again while Explorer keeps its strip
+    for _ in 0..7_200 {
+        w.now += 1_000;
+        c.tick(&mut w);
+    }
+    assert_eq!(w.count("dock.lend:true"), 1, "{:?}", w.calls.iter().filter(|c| c.starts_with("dock.lend")).collect::<Vec<_>>());
+}
+
+#[test]
+fn switching_off_gives_the_lent_band_up_before_the_work_areas_are_put_back() {
+    let (mut c, mut w) = autohide_world();
+    on(&mut c, &mut w);
+    w.calls.clear();
+    c.set_wanted(&mut w, false);
+    in_order(&w, &["show:1001", "dock.lend:false", "work:", "dock.give"]);
+    assert_eq!(c.lend(), Lend::Off);
+    assert_eq!(c.edge(), Edge::Free);
+}
+
+#[test]
+fn full_screen_does_not_end_the_lending() {
+    let (mut c, mut w) = autohide_world();
+    on(&mut c, &mut w);
+    w.fullscreen_active = true;
+    for _ in 0..30 {
+        w.now += 1_000;
+        c.tick(&mut w);
+    }
+    w.fullscreen_active = false;
+    w.now += 1_000;
+    c.tick(&mut w);
+    assert!(matches!(c.lend(), Lend::On { .. }));
+    assert_eq!(w.count("dock.lend:"), 1, "{:?}", w.calls);
+    assert_eq!(work_a(&w), NB_HELD);
+}
+
+#[test]
+fn what_explorer_leaves_behind_a_full_screen_that_only_the_timer_saw_says_nothing_about_the_lending() {
+    // lent: the whole monitor Explorer gave away for the full screen is not the lending's failure
+    let (mut c, mut w) = autohide_world();
+    on(&mut c, &mut w);
+    w.fullscreen_active = true;
+    w.now += 1_000;
+    c.tick(&mut w);
+    w.monitors[0].work = NB;
+    w.fullscreen_active = false;
+    w.now += 5_000;
+    c.tick(&mut w);
+    assert_eq!(work_a(&w), NB_HELD, "{:?} {:?}", w.lines, w.calls);
+    assert!(matches!(c.lend(), Lend::On { .. }), "{:?}", w.lines);
+    assert_eq!(w.count("dock.lend:"), 1, "{:?}", w.calls);
+    // an Explorer with a strip of its own: the same whole monitor is no reason to lend
+    let (mut c, mut w) = settled();
+    w.fullscreen_active = true;
+    w.now += 1_000;
+    c.tick(&mut w);
+    w.monitors[0].work = [0, 0, 2560, 1440];
+    w.fullscreen_active = false;
+    for _ in 0..30 {
+        w.now += 1_000;
+        c.tick(&mut w);
+    }
+    assert_eq!(c.lend(), Lend::Off);
+    assert_eq!(w.count("dock.lend"), 0, "{:?}", w.calls);
+}
+
+#[test]
+fn a_dock_that_reserves_nothing_any_more_lends_nothing_and_earns_no_pause() {
+    let (mut c, mut w) = autohide_world();
+    on(&mut c, &mut w);
+    w.now += 2_000;
+    c.set_band(&mut w, None);
+    assert_eq!(c.lend(), Lend::Off);
+    assert_eq!(w.count("dock.lend:false"), 1, "{:?}", w.calls);
+    w.now += 2_000;
+    c.set_band(&mut w, Some(64));
+    assert!(matches!(c.lend(), Lend::On { .. }), "lent again at once: {:?}", w.lines);
+    assert_eq!(work_a(&w), NB_HELD);
+}
+
+#[test]
+fn a_whole_monitor_given_away_right_after_the_lending_began_does_not_end_it() {
+    // Explorer's recompute from before the registration reached it arrives late.
+    let (mut c, mut w) = autohide_world();
+    on(&mut c, &mut w);
+    w.now += crate::tbctl::LEND_SETTLE_MS - 1;
+    w.monitors[0].work = NB;
+    c.work_area_changed(&mut w);
+    assert_eq!(work_a(&w), NB_HELD);
+    assert!(matches!(c.lend(), Lend::On { .. }));
+    assert_eq!(w.count("dock.lend:false"), 0, "{:?}", w.lines);
+}
+
+#[test]
+fn an_explorer_restart_does_not_end_the_lending() {
+    // A new Explorer knows no toolbar until the dock has registered with it again: the whole monitor it starts with is no failure.
+    let (mut c, mut w) = autohide_world();
+    on(&mut c, &mut w);
+    w.now += 60_000;
+    w.monitors[0].work = NB;
+    c.explorer_restarted(&mut w);
+    assert_eq!(work_a(&w), NB_HELD);
+    assert!(matches!(c.lend(), Lend::On { .. }), "{:?}", w.lines);
+    assert_eq!(w.count("dock.lend:false"), 0);
+}
+
+#[test]
+fn a_lending_that_keeps_failing_is_tried_again_after_growing_pauses() {
+    let (mut c, mut w) = autohide_world();
+    w.lend_lost = true;
+    on(&mut c, &mut w);
+    let (t0, mut tries, mut tried_s) = (w.now, w.count("dock.lend:true"), Vec::new());
+    // three hours of Explorer recomputing every two seconds (no fight: each is answered)
+    for _ in 0..5_400 {
+        w.now += 2_000;
+        w.explorer_retakes();
+        c.work_area_changed(&mut w);
+        assert_eq!(work_a(&w), NB_HELD);
+        if w.count("dock.lend:true") != tries {
+            tries = w.count("dock.lend:true");
+            tried_s.push((w.now - t0) / 1_000);
+        }
+    }
+    // ended 2 s after each try; then 1 min, 10 min, and an hour each time after that
+    assert_eq!(tried_s, [62, 664, 4_266, 7_868], "{:?}", w.lines.iter().filter(|l| l.contains("lent again")).collect::<Vec<_>>());
 }

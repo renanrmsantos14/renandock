@@ -157,6 +157,10 @@ pub fn set_own_band(band: Option<Rect>) {
 // has two parts in that: its placement works from the monitor's bottom edge, and its own desktop-toolbar registration with Explorer
 // is GIVEN BACK and stays given back (a second band on top of the host's own). Both are one call here, [`take_edge`], and one back,
 // [`give_back_edge`]; the registration is registered again when the edge is given back.
+//
+// One exception, [`lend_band`]: when Explorer reserves no strip of its own (its taskbar hides itself) the registration is held all
+// the same while the edge stays taken. Explorer's own work area is then the monitor less the dock's band - the one the host holds -
+// instead of the whole monitor, which it gave to the maximised windows at every recompute of its own (`rf_shellguard::tbctl::Lend`).
 
 /// The dock's band while the host owns the bottom edge: the bottom strip of the primary monitor (empty when the dock reserves none).
 static EDGE: Mutex<Option<Rect>> = Mutex::new(None);
@@ -164,6 +168,10 @@ static EDGE: Mutex<Option<Rect>> = Mutex::new(None);
 static APPBAR_SUPPRESSED: AtomicBool = AtomicBool::new(false);
 /// Our registration with Explorer is held right now (kept by the system thread after every look).
 static APPBAR_HELD: AtomicBool = AtomicBool::new(false);
+/// The registration is held although the host owns the edge (see [`lend_band`]).
+static BAND_LENT: AtomicBool = AtomicBool::new(false);
+/// The band Explorer granted our registration (kept by the system thread after every look). `None`: none is held.
+static GRANTED: Mutex<Option<Rect>> = Mutex::new(None);
 /// The host has docks on the other monitors (or is about to): the 2 s tick then also looks at every monitor's rectangle, work area and
 /// scale, so that a change of a monitor that is not the primary one (its scale, its resolution, its place) reaches the host too. Off, the
 /// tick looks at the primary monitor only, as it always did.
@@ -202,9 +210,24 @@ pub fn take_edge(band: Rect) {
     wake_system();
 }
 
+/// While the host owns the edge: the registration with Explorer is held all the same (`true`) or given up again (`false`). The
+/// placement is not touched: the islands stay placed from the monitor's edge. Does NOT wait: [`registered_band`] says what Explorer
+/// granted. Without a taken edge it changes nothing (the registration is held anyway).
+pub fn lend_band(on: bool) {
+    if BAND_LENT.swap(on, Ordering::SeqCst) != on {
+        wake_system();
+    }
+}
+
+/// The band Explorer granted our desktop-toolbar registration, `None` while none is held (or there is no dock system here).
+pub fn registered_band() -> Option<Rect> {
+    *GRANTED.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 /// The host gives the edge back (the taskbar is shown again): the placement works from the work area again and the band is registered
 /// with Explorer again. Does not wait. Safe when the edge was never taken.
 pub fn give_back_edge() {
+    BAND_LENT.store(false, Ordering::SeqCst);
     let was = APPBAR_SUPPRESSED.swap(false, Ordering::SeqCst);
     let had = EDGE.lock().unwrap_or_else(|p| p.into_inner()).take().is_some();
     if was || had {
@@ -454,15 +477,19 @@ impl AppBarCalls for RealBar {
 /// Brings the band in line with what the app wants (see `band.rs` for the rules) and tells the app when it changed.
 unsafe fn apply_reservation(hwnd: windows::Win32::Foundation::HWND, ctx: &mut Ctx) {
     use windows::Win32::UI::WindowsAndMessaging::SetTimer;
-    // While the host owns the bottom edge no band is registered (the host sets the work area itself): the wish is "none".
+    // While the host owns the bottom edge no band is registered (the host sets the work area itself): the wish is "none" - unless
+    // the band is lent to Explorer, which then computes the very work area the host holds.
     let (want, edge) = {
         let shared = ctx.shared();
-        (if APPBAR_SUPPRESSED.load(Ordering::SeqCst) { None } else { shared.want }, shared.edge)
+        let held_back = APPBAR_SUPPRESSED.load(Ordering::SeqCst) && !BAND_LENT.load(Ordering::SeqCst);
+        (if held_back { None } else { shared.want }, shared.edge)
     };
     let view = primary_monitor().map(|m| (m.rect, m.work));
     let applied = ctx.band.apply_on(&mut RealBar { hwnd, edge }, want, view, edge);
-    APPBAR_HELD.store(ctx.band.registered(), Ordering::SeqCst);
-    if !ctx.band.registered() {
+    let registered = ctx.band.registered();
+    APPBAR_HELD.store(registered, Ordering::SeqCst);
+    *GRANTED.lock().unwrap_or_else(|p| p.into_inner()) = if registered { ctx.band.granted() } else { None };
+    if !registered {
         ctx.tray_at_registration = None;
         let stale = ctx.shared().band.take().is_some();
         if stale && applied != Applied::Released {
@@ -583,6 +610,7 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
             SYSTEM_WINDOW.store(0, Ordering::SeqCst);
             ctx.band.apply(&mut RealBar { hwnd, edge: DockEdge::Bottom }, None, None);
             APPBAR_HELD.store(false, Ordering::SeqCst);
+            *GRANTED.lock().unwrap_or_else(|p| p.into_inner()) = None;
             ctx.shared().band = None;
             drop(ctx);
             PostQuitMessage(0);
@@ -775,7 +803,15 @@ mod tests {
         let thinner = Rect::new(0, 1348, 2560, 1440);
         take_edge(thinner);
         assert_eq!(edge_band(), Some(thinner));
+        // the band lent to Explorer: the edge stays taken, and telling the strip again keeps it lent
+        assert!(!BAND_LENT.load(Ordering::SeqCst));
+        lend_band(true);
+        take_edge(strip);
+        assert!(BAND_LENT.load(Ordering::SeqCst) && APPBAR_SUPPRESSED.load(Ordering::SeqCst), "lent, and the placement is still the edge's");
+        assert_eq!(edge_band(), Some(strip));
+        assert_eq!(registered_band(), None, "nothing is granted without a system window");
         give_back_edge();
+        assert!(!BAND_LENT.load(Ordering::SeqCst), "giving the edge back ends the lending");
         assert!(!APPBAR_SUPPRESSED.load(Ordering::SeqCst) && edge_band().is_none());
         give_back_edge();
         assert!(!APPBAR_SUPPRESSED.load(Ordering::SeqCst) && edge_band().is_none(), "a second give-back changes nothing");

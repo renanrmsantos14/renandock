@@ -20,10 +20,11 @@ calls are listed under "What was not run".
   `Shell_SecondaryTrayWnd` (one per other monitor), with `SetWindowPos(SWP_HIDEWINDOW)` and nothing else in the flags that moves, sizes,
   reorders or activates. Only windows that were VISIBLE are hidden, and only those are ever shown again: a taskbar that something else
   hid before stays as it was found.
-* **Not changed:** the taskbar's auto-hide state (`ABM_SETSTATE`), any other taskbar setting, any registry value, any Windows setting.
-  Why not auto-hide: other bars use it as a first step (ManagedShell sets it, then hides), but it writes the user's taskbar settings
-  (`StuckRects3`), and nobody could show that it is undone on EVERY path (a power cut after the call included). Visibility is
-  process-local state of Explorer's windows: it ends with the Explorer process, and a new Explorer shows its taskbar as always.
+* **Also changed, since 1.0.7:** Explorer's own "Automatically hide the taskbar" is turned on while the hide is wanted, so that the
+  taskbar is not seen at sign-in before the dock is up (`rf_win::taskbar_autohide`: the user's own value is noted first and put back
+  when the hide is turned off). It is NOT what hides the taskbar - the visibility is - but it has a consequence for the work area,
+  see "The band is lent to Explorer" below.
+* **Not changed:** any other taskbar setting, any registry value written by us, any other Windows setting.
 * **The Start button window (class atom 0xC017)** of the Windows 10 taskbar is not hidden: on Windows 11 the taskbar is one XAML
   island inside `Shell_TrayWnd`; hiding the outer window hides it.
 * **The work area:** the running session's, while the hide is in force: see "The strip the taskbar reserved". Never stored (no
@@ -216,10 +217,31 @@ the windows and sets the written-down rectangles (checked the same way, against 
 thread); the dock's registration died with the host.
 
 While the edge is ours: a work area that Explorer takes back (it recomputes it when a toolbar changes, on a display change, after a
-restart) is answered after 300 ms, at most four times a minute, and then left alone so the two cannot fight for ever. The dock's
-band changing (its size, `dock_reserve`, the thin dock's band while a window is maximised) moves the edge and the work area (`set_band`); that set is the dock's own word, not Explorer's doing, so it is not held back by the four a minute and does not use up one of them (the thin dock changes the band at most every two seconds). `TaskbarCreated` that is not an Explorer restart
+restart, and whenever its self-hiding taskbar comes out and goes back) is answered at the next look - 20 ms after its broadcast -
+up to `THROTTLE_BURST` (8) times in a row, then once every `THROTTLE_MAX_MS` (5 s), so the two cannot fight for ever; a retake
+that comes `FIGHT_MS` (1.5 s) or more after our last set starts the count over. The dock's
+band changing (its size, `dock_reserve`, the thin dock's band while a window is maximised) moves the edge and the work area (`set_band`); that set is the dock's own word, not Explorer's doing, so it is not held back by the count of answers and does not use up one of them (the thin dock changes the band at most every two seconds). `TaskbarCreated` that is not an Explorer restart
 (our own tray host broadcasts it when it starts and stops) no longer makes the controller forget the windows it hid; before, the taskbar
 stayed hidden and unaccounted for (`explorer_restarted` now keeps what is still the same window).
+
+### The band is lent to Explorer
+
+The fault of 1.0.7 to 1.0.32, reported as "a maximised window covers the dock for seconds / flickers when the Wi-Fi, volume or
+battery panel is opened": with auto-hide on, Explorer reserves no strip for its taskbar, and the dock had given its own registration
+back - so the work area Explorer computes by itself was the WHOLE monitor. Each of its recomputes handed the dock's band to the
+maximised windows, and the answer came 300 ms later at best and after a pause of seconds at worst (136 episodes in three days
+in the user's notebook's `renandock.log`; the worst one 24 retakes in 213 s).
+
+The answer has two layers:
+
+1. **The cause.** While the edge is ours and Explorer reserves no strip of its own (it says so, `ABM_GETSTATE`, or it was SEEN to
+   give the whole monitor away outside a full screen), the dock registers its band with Explorer again while staying placed from
+   the monitor's edge (`dock::system::lend_band`, `tbctl::Lend`). Explorer's own computation is then the monitor less the band:
+   the rectangle we hold. Its recomputes change nothing. The lending is checked, not assumed: the band Explorer granted must be the
+   dock's strip (a mismatch is tolerated for `LEND_WAIT_MS`), and a whole-monitor retake while it is registered ends it; it is
+   tried again after 1 min, 10 min, 1 h. Every way out of the edge ends it first. Only the primary monitor's band is lent.
+2. **The symptom, for when 1 is not in force** (the registration does not reach Explorer, other monitors, the user turned auto-hide
+   off): the answers above - at once, not after 300 ms and a pause.
 
 **The four combinations of (taskbar hidden by us) x (tray host on)** and who sets the band:
 
@@ -227,8 +249,8 @@ stayed hidden and unaccounted for (`explorer_restarted` now keeps what is still 
 |---|---|---|---|---|
 | no | off | the dock registers with Explorer (`ABM_*`, as always) | Explorer's | as before this increment |
 | no | on | the dock registers with Explorer; its messages land in the tray host's window (the first `Shell_TrayWnd`) and are passed on untouched; a `TaskbarCreated` of our own tray host no longer makes the dock remove and register again | Explorer's | the route is NOT verified (see below) and nothing here changes it; `appbar_own` and `appbar_new_refused` in the host's counts show what became of the dock's messages |
-| yes | off | none registered; the host owns the edge | the host's (`tbwork`) | by construction; real run: the lead |
-| yes | on | none registered; the one message that still goes through the tray host is the removal of an earlier registration, and its effect is READ from the work area, not assumed (`band_held`): a removal that did not take means nothing is set and the dock gets its band back | the host's | by construction and by the work-area check; real run: the lead (this is the combination in which the band was lost: 2560x1392 and the dock at the very bottom) |
+| yes | off | none registered, or the dock's band lent while Explorer reserves no strip (above); the host owns the edge | the host's (`tbwork`) | by construction; real run: the lead |
+| yes | on | none registered (or lent, as above; whether the lent registration gets through the tray host is checked, not assumed); the one message that still goes through the tray host is the removal of an earlier registration, and its effect is READ from the work area, not assumed (`band_held`): a removal that did not take means nothing is set and the dock gets its band back | the host's | by construction and by the work-area check; real run: the lead (this is the combination in which the band was lost: 2560x1392 and the dock at the very bottom) |
 
 **What the tray host does with the dock's toolbar messages (read from the code).** `SHAppBarMessage` sends to the first window of class
 `Shell_TrayWnd`, which is the tray host's window while it is on (the counter `appbar` was 30 in the trial: they did arrive). The host
@@ -289,6 +311,11 @@ running the rule would give back both 48 px strips.
 window, hides, shows or messages a window of Explorer's, writes the registry or changes a Windows setting; temp folders only.
 
 ## What was not run (the real paths)
+
+* The lending against a real Explorer: `dock::system::lend_band` / `registered_band` with a real `DockSystem` (the registration held
+  while the edge is taken, through the tray host or not), Explorer's recompute with the band lent, the thin dock's band changing
+  while lent (the dock's `ABM_SETPOS` and the host's set both write the work area then), and the way out (`lend_band(false)` is not
+  waited for before the work areas are put back). The CI measurement `tools/diag/dock-perf.ps1` runs the first two on a runner.
 
 * `tbwin::set_visible` against Explorer's real windows (hide and show), and the half-second look for visibility after it.
 * `taskbar_hide::TaskbarHider` (thread, hidden window, timer, `TaskbarCreated`, `WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE`,
