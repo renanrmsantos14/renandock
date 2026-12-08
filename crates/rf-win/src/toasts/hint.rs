@@ -15,8 +15,11 @@
 //! person waiting: measured on the notebook (04/12/2026), `wpndatabase.db-wal` grows 2 to 4 ms after a toast is shown, but Windows keeps
 //! it open and the folder reports nothing until someone else opens the file, so every pop-up waited for the 2 s read. So the fast path
 //! also looks at that file every [`super::FAST_PROBE`] through a handle of its own ([`wal_stamp`]: open, size and time, close; no
-//! read of the database) and takes a change as a hint. A [`FullRead`] holds only the
-//! notifications that are new ([`super::fresh`]) plus the program of every notification of the list (for the count, which the app
+//! read of the database) and takes a change as a hint. A read of a list that holds the ids of the read before asks Windows for
+//! nothing but those ids ([`super::listener::read_changed`]) and is told again as it was, with nothing new: the app still hears
+//! of every read, since its pop-ups and its queue also go by the clock. And once the log has proven itself ([`LogTrust`]), a read
+//! that only the 2 s ask for is told from the read before without asking Windows; see [`super::FAST_QUIET_READ`]. A [`FullRead`]
+//! holds only the notifications that are new ([`super::fresh`]) plus the program of every notification of the list (for the count, which the app
 //! filters by its rules). One worker rather than a sibling because the folder watch, the pause while the panel is open and the
 //! channel already exist here, and two workers would watch the same folder and read the same list twice.
 //!
@@ -26,7 +29,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::{Access, HintTimer, Pacing, SeenSet, Toast};
+use super::listener::Reading;
+use super::{Access, HintTimer, LogTrust, Pacing, SeenSet, Toast};
 use crate::sysstatus::{Subscription, init_mta};
 use crate::watch::DirWatch;
 
@@ -153,6 +157,16 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
         let mut since: Option<i64> = None;
         // (full reads in a row that gave nothing, see below)
         let mut failed_reads = 0u8;
+        // (the ids and the programs of the last full read that could be read: while Windows lists the same ids, that read is told
+        // again and nothing else is asked of Windows, see `listener::read_changed`. `None` whenever the next read must announce or
+        // fill `seen` by itself: `first_read`, a list that could not be read)
+        let mut listed: Option<(Vec<u32>, Vec<String>)> = None;
+        // (whether the log may stand in for the list, and when Windows was last asked for it)
+        let mut trust = LogTrust::default();
+        let mut list_read: Option<Instant> = None;
+        // (a change asked for a read and the list was the same: it may not show yet what the change was, so the clock's next read
+        // asks Windows too, and what it finds the log did tell of)
+        let mut recheck = false;
         let mut next_probe = Instant::now();
         loop {
             let probing = full && !paused && wal.is_some();
@@ -186,6 +200,7 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
                     // arrives after it closed is, see `fresh_since`)
                     if p {
                         first_read = true;
+                        listed = None;
                         since = None;
                     } else if first_read {
                         since = Some(super::now_unix());
@@ -195,10 +210,12 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
                     full = on;
                     seen = SeenSet::default();
                     first_read = true;
+                    listed = None;
                     since = None;
                     // (the count told before may no longer be the one the app shows: tell the next one even when equal)
                     last = None;
                     timer.set_pacing(if on { Pacing::FAST } else { Pacing::SLOW });
+                    trust = LogTrust::default();
                     stamp = None;
                     next_probe = Instant::now();
                     // (one read now: the first one of the fast path, or the count again)
@@ -207,7 +224,8 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
                 Some(Msg::Full(_)) => {}
                 None => {
                     let now = Instant::now();
-                    if probing && now >= next_probe {
+                    // (also when it is a read that woke us: what the log is about to tell of must not be found by the clock's read)
+                    if probing {
                         next_probe = now + super::FAST_PROBE;
                         let s = wal.as_deref().and_then(wal_stamp);
                         if stamp.is_some_and(|old| old != s) {
@@ -219,10 +237,35 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
                     if !timer.due(last_read).is_some_and(|at| at <= now) {
                         continue;
                     }
+                    let hinted = timer.hinted();
                     timer.read_done();
                     if full {
-                        last_read = Some(Instant::now());
-                        if let Some(s) = super::listener::read_now() {
+                        let now = Instant::now();
+                        last_read = Some(now);
+                        let asked = hinted || recheck;
+                        let reading = if listed.is_some() && list_read.is_some_and(|t| trust.spares_read(asked, now.duration_since(t))) {
+                            Some(Reading::Same)
+                        } else {
+                            list_read = Some(now);
+                            let reading = super::listener::read_changed(listed.as_ref().map(|(ids, _)| ids.as_slice()));
+                            recheck = hinted && matches!(reading, Some(Reading::Same));
+                            if let (Some(Reading::Changed(new)), Some((old, _))) = (&reading, &listed)
+                                && new.toasts.iter().any(|t| !old.contains(&t.id))
+                            {
+                                // (the log is looked at once more: written a moment after the notification was listed, it still told)
+                                let told = asked || stamp.is_some_and(|old| old != wal.as_deref().and_then(wal_stamp));
+                                let was = trust;
+                                trust = trust.after_arrival(told);
+                                if trust == LogTrust::Blind && was != LogTrust::Blind {
+                                    log::warn!("notifications: one arrived that the database's log did not tell of; the list is read every 2 s from now on");
+                                }
+                            }
+                            reading
+                        };
+                        if let (Some(Reading::Same), Some((ids, apps))) = (&reading, &listed) {
+                            failed_reads = 0;
+                            on_full(FullRead { access: Access::Granted, apps: apps.clone(), ids: ids.clone(), fresh: Vec::new() });
+                        } else if let Some(Reading::Changed(s)) = reading {
                             // (an unreadable list is empty, not gone: it must not empty `seen`, or the notifications still there would
                             // count as new, and pop up again, when the access comes back)
                             let fresh = if s.access.may_read() {
@@ -238,13 +281,15 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
                             };
                             failed_reads = 0;
                             log::debug!("notifications: full read, access {:?}, {} in the list, {} new", s.access, s.toasts.len(), fresh.len());
-                            let apps = s.toasts.iter().map(|t| t.app_id.clone()).collect();
-                            let ids = s.toasts.iter().map(|t| t.id).collect();
+                            let apps: Vec<String> = s.toasts.iter().map(|t| t.app_id.clone()).collect();
+                            let ids: Vec<u32> = s.toasts.iter().map(|t| t.id).collect();
+                            listed = s.access.may_read().then(|| (ids.clone(), apps.clone()));
                             on_full(FullRead { access: s.access, apps, ids, fresh });
                         } else {
                             // the list cannot be had although the access is there (Windows' notification service is restarting, or
                             // gone): once is a passing error, twice in a row is told as "unavailable", so the app gives Windows its
                             // banners back instead of keeping them silenced with no pop-up of ours to stand in
+                            listed = None;
                             failed_reads = failed_reads.saturating_add(1);
                             if failed_reads == 2 {
                                 log::warn!("notifications: the list could not be read twice in a row; told as unavailable");
