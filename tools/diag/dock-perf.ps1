@@ -114,18 +114,21 @@ public static class D {
     return new long[] { total, longest, n };
   }
 
-  // --- o cutucão: uma barra de ferramentas de espessura zero entra e sai. O Explorer recalcula a área de trabalho a cada mudança das
-  // barras registradas, como faz por conta própria quando a barra dele sai do esconderijo. Nada é reservado (espessura zero).
+  // --- o cutucão: uma barra de ferramentas de `px` de espessura entra no topo da tela e sai 60 ms depois. O Explorer recalcula a área
+  // de trabalho a cada mudança das barras registradas (e avisa as outras barras), como faz por conta própria quando a barra dele sai
+  // do esconderijo. Com espessura zero ele não recalcula nada: a 1ª medição saiu sem valor por isso. Só o FUNDO da área de trabalho
+  // é comparado, então a faixa do topo não entra na conta; os 60 ms em que ela existe entram (o dock não mexe na área enquanto há
+  // barra de outro programa), iguais nos dois lados.
   static System.Windows.Forms.Form form;
   static void Pump(int ms) { var t = Stopwatch.StartNew(); while (t.ElapsedMilliseconds < ms) { System.Windows.Forms.Application.DoEvents(); Thread.Sleep(5); } }
-  public static void Poke(int times, int gapMs) {
+  public static void Poke(int times, int gapMs, int px) {
     if (form == null) { form = new System.Windows.Forms.Form(); var h = form.Handle; }
     var b = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
     for (int i = 0; i < times; i++) {
       var d = new APPBARDATA(); d.cbSize = (uint)Marshal.SizeOf(typeof(APPBARDATA)); d.hWnd = form.Handle; d.uCallbackMessage = 0x0400 + 77;
       lock (Seen) Pokes.Add(sw.ElapsedMilliseconds);
       SHAppBarMessage(0, ref d);
-      d.uEdge = 1; d.rc.L = b.Left; d.rc.T = b.Top; d.rc.R = b.Right; d.rc.B = b.Top;
+      d.uEdge = 1; d.rc.L = b.Left; d.rc.T = b.Top; d.rc.R = b.Right; d.rc.B = b.Top + px;
       SHAppBarMessage(3, ref d);
       Pump(60);
       SHAppBarMessage(1, ref d);
@@ -181,7 +184,11 @@ State 'antes do dock'
 $dock = Start-Process $exe -ArgumentList '--dock' -NoNewWindow -PassThru -RedirectStandardError "$env:OUT\dock.log"
 $startup = [D]::WaitVisible($dock.Id, 60000)
 Say "[subida] 1ª janela em $startup ms"
-Start-Sleep 30
+Start-Sleep 20
+State 'dock de pé, antes do 1º recálculo'
+# um recálculo do Explorer antes de medir: num runner o dock fica com a faixa onde estava antes de a barra se esconder, e o controle
+# da área de trabalho nem começa (o registro diz "another toolbar reserves room")
+[D]::Poke(1, 10000, 2)
 State 'dock de pé'
 Shot '1-dock'
 
@@ -207,8 +214,8 @@ $reserva = $held -lt $mon.Bottom
 Say "[4] faixa do dock: área de trabalho até $held de $($mon.Bottom), janela em repouso até $heldJanela$(if (-not $reserva) { ' (SEM RESERVA: o teste da área de trabalho não vale)' })"
 [D]::Start($hwnd)
 Start-Sleep 1
-[D]::Poke(10, 2500)
-[D]::Poke(30, 250)
+[D]::Poke(10, 2500, 2)
+[D]::Poke(30, 250, 2)
 Start-Sleep 6
 $end = [D]::Stop()
 $w = [D]::Over(1, $held, $end); $j = [D]::Over(2, $heldJanela, $end)
@@ -230,7 +237,14 @@ if (-not $dock.HasExited) { Say 'o dock não saiu com "stop"; encerrado pelo PID
 Say '--- avisos do dock sobre a barra e a área de trabalho'
 Get-Content "$env:OUT\dock.log" -ErrorAction SilentlyContinue | Select-String 'taskbar|work area|dock:' | Select-Object -First 80 | ForEach-Object { Say "    $($_.Line)" }
 
+$log = Get-Content "$env:OUT\dock.log" -ErrorAction SilentlyContinue
+$retomadas = @($log | Select-String 'took the work area back').Count
+$emprestada = @($log | Select-String 'registers its band with it again').Count -gt 0
+$desfeitos = @($log | Select-String 'gives its registration up again').Count
+$borda = @($log | Select-String 'another toolbar reserves room').Count -eq 0 -or $retomadas -gt 0 -or $emprestada
+Say "[registro] retomadas pelo Explorer: $retomadas; faixa emprestada: $emprestada; empréstimos desfeitos: $desfeitos; dock no controle da área: $borda"
 [pscustomobject]@{
+  dock_no_controle = $borda; retomadas = $retomadas; faixa_emprestada = $emprestada; emprestimos_desfeitos = $desfeitos
   ref = $env:DIAG_REF; subida_ms = $startup; cpu_parado_ms_min = $idle; cpu_maximizada_ms_min = $idleMax
   reserva = $reserva; recalculos = [D]::Pokes.Count
   area_por_cima_ms = $w[0]; area_trecho_ms = $w[1]; area_vezes = $w[2]
