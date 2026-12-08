@@ -442,12 +442,50 @@ pub const FAST_MIN_GAP: Duration = Duration::from_millis(250);
 pub const FAST_SETTLE: Duration = Duration::from_millis(150);
 pub const FAST_BURST_CAP: Duration = Duration::from_millis(500);
 /// The fast path also reads when the folder has said nothing for this long. A new notification does not touch the folder on every
-/// Windows: on Windows Server 2025 (the CI's runner) no change was ever reported, and without this read no pop-up came at all. One
-/// read is 8 to 10 ms, so this costs about half a percent of one core, and only while the dock's pop-ups are on.
+/// Windows: on Windows Server 2025 (the CI's runner) no change was ever reported, and without this read no pop-up came at all. It
+/// runs only while the dock's pop-ups are on, and it must stay cheap: with some 180 notifications kept by Windows, reading them all
+/// in full every time took 5 % of one core (the user's machine, 07/12/2026), so a list with the ids of the reading before is not
+/// read again (`listener::read_changed`), and where the log tells of new notifications most of these reads ask Windows for nothing
+/// ([`FAST_QUIET_READ`]).
 pub const FAST_BACKSTOP: Duration = Duration::from_secs(2);
 /// How often the fast path looks at the database's write-ahead log (`hint::wal_stamp`): one open, one size and time, one close, so
 /// a new notification is read about [`FAST_PROBE`] + [`FAST_SETTLE`] after it was shown instead of up to [`FAST_BACKSTOP`].
 pub const FAST_PROBE: Duration = Duration::from_millis(200);
+/// With the log proven to tell of new notifications ([`LogTrust::Proven`]) and saying nothing, Windows' list is asked for only this
+/// often; the reads of [`FAST_BACKSTOP`] in between are told from the read before. Asking for the list is what costs: even with
+/// nothing but the ids taken, each read is some 550 calls into Windows for 180 notifications, 40 ms of a core in a thread of
+/// Windows' inside the dock, which every 2 s was half of what the dock used at rest (the user's machine, 08/12/2026).
+pub const FAST_QUIET_READ: Duration = Duration::from_secs(10);
+
+/// Whether the database's log may stand in for asking Windows for the list. It has to be earned on this machine and in this run,
+/// because on some Windows the log does not move with a new notification, and it is lost for good by one notification the log did
+/// not tell of. Told by notifications that ARRIVE only: one that leaves late costs a stale count for a moment, not a pop-up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LogTrust {
+    /// Nothing arrived yet: read every [`FAST_BACKSTOP`].
+    #[default]
+    Unproven,
+    /// A notification arrived in a read that a change asked for: the quiet reads are spared ([`LogTrust::spares_read`]).
+    Proven,
+    /// A notification arrived in a read that only the clock asked for: read every [`FAST_BACKSTOP`] from now on.
+    Blind,
+}
+
+impl LogTrust {
+    /// A read of Windows' list found a notification the list before did not hold. `told`: a change asked for that read.
+    pub fn after_arrival(self, told: bool) -> LogTrust {
+        match (self, told) {
+            (LogTrust::Blind, _) | (_, false) => LogTrust::Blind,
+            (LogTrust::Unproven | LogTrust::Proven, true) => LogTrust::Proven,
+        }
+    }
+
+    /// Whether a read that is due may be told from the one before instead of asking Windows: only the clock asks for it (`asked`
+    /// is false), the log is trusted, and the list itself was read less than [`FAST_QUIET_READ`] ago.
+    pub fn spares_read(self, asked: bool, since_list_read: Duration) -> bool {
+        self == LogTrust::Proven && !asked && since_list_read < FAST_QUIET_READ
+    }
+}
 
 /// The three times that pace the reads of a burst of changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -536,6 +574,11 @@ impl HintTimer {
         }
     }
 
+    /// Whether a change is waiting to be read (as opposed to the backstop alone asking for the read).
+    pub fn hinted(&self) -> bool {
+        self.burst.is_some()
+    }
+
     /// The read was made.
     pub fn read_done(&mut self) {
         self.burst = None;
@@ -603,6 +646,12 @@ pub fn fresh_since(seen: &mut SeenSet, read: &[Toast], first_read: bool, since: 
         out.push(t.clone());
     }
     out
+}
+
+/// Whether the list holds exactly the notifications of the last reading, in the same order. `listed`: the id of each notification
+/// listed now (`None`: Windows would not say it, and then the list is read in full, as a reading always was).
+pub fn same_list(listed: impl IntoIterator<Item = Option<u32>>, known: &[u32]) -> bool {
+    listed.into_iter().eq(known.iter().map(|id| Some(*id)))
 }
 
 // ------------------------------------------------------------------ the clock (Windows)
@@ -933,6 +982,54 @@ mod tests {
         assert_eq!(t.due(Some(b)), Some(at(b, 250)), "a change is read at its own pace");
         t.set_paused(true, at(b, 200));
         assert_eq!(t.due(Some(b)), None, "nothing while the panel is open");
+    }
+
+    #[test]
+    fn the_log_is_trusted_only_after_it_told_of_an_arrival_and_never_again_after_it_missed_one() {
+        use LogTrust::*;
+        assert_eq!(LogTrust::default(), Unproven);
+        assert_eq!(Unproven.after_arrival(true), Proven);
+        assert_eq!(Proven.after_arrival(true), Proven);
+        for t in [Unproven, Proven, Blind] {
+            assert_eq!(t.after_arrival(false), Blind, "{t:?}: one arrived that nothing told of");
+        }
+        assert_eq!(Blind.after_arrival(true), Blind, "for good: the next one it misses would be a pop-up late");
+    }
+
+    #[test]
+    fn a_quiet_read_is_spared_only_with_the_log_trusted_nothing_asked_and_the_list_read_lately() {
+        use LogTrust::*;
+        let lately = FAST_QUIET_READ - FAST_BACKSTOP;
+        assert!(Proven.spares_read(false, lately));
+        assert!(!Proven.spares_read(true, lately), "a change is waiting: it is read");
+        assert!(!Proven.spares_read(false, FAST_QUIET_READ), "the list itself is still read now and then");
+        assert!(!Unproven.spares_read(false, lately));
+        assert!(!Blind.spares_read(false, lately));
+    }
+
+    #[test]
+    fn the_timer_says_whether_a_change_or_only_the_backstop_asks_for_the_read() {
+        let t0 = Instant::now();
+        let mut t = HintTimer::default();
+        t.set_pacing(Pacing::FAST);
+        assert!(!t.hinted());
+        assert!(t.due(Some(t0)).is_some(), "the backstop asks all the same");
+        t.hint(t0);
+        assert!(t.hinted());
+        t.read_done();
+        assert!(!t.hinted());
+    }
+
+    #[test]
+    fn a_list_is_the_same_only_with_the_same_ids_in_the_same_order() {
+        let ids = |l: &[u32]| l.iter().map(|id| Some(*id)).collect::<Vec<_>>();
+        assert!(same_list(ids(&[3, 1, 2]), &[3, 1, 2]));
+        assert!(same_list(ids(&[]), &[]), "an empty list that stays empty");
+        assert!(!same_list(ids(&[1, 2, 3]), &[3, 1, 2]), "another order is read again: nothing is assumed of it");
+        assert!(!same_list(ids(&[3, 1, 2, 4]), &[3, 1, 2]), "one arrived");
+        assert!(!same_list(ids(&[3, 1]), &[3, 1, 2]), "one left");
+        assert!(!same_list(ids(&[3, 1, 9]), &[3, 1, 2]), "one left and another arrived");
+        assert!(!same_list([Some(3), None, Some(2)], &[3, 1, 2]), "an id Windows would not say is never taken as known");
     }
 
     #[test]
