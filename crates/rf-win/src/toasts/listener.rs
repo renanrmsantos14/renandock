@@ -73,7 +73,7 @@ pub fn watch(poll: Duration, callback: impl Fn(&Snapshot) + Send + 'static) -> W
         loop {
             let reading = match fake {
                 Some(f) => Some(fake_snapshot(f, fake_list.as_deref().unwrap_or_default())),
-                None => read(listener.as_ref(), false),
+                None => read(listener.as_ref()),
             };
             // (a reading that failed tells nobody and teaches nothing: see `take_turn`)
             if let Some(snap) = take_turn(reading, &mut removal, refused, removal_on, &mut last) {
@@ -164,23 +164,30 @@ fn raw_access(l: &UserNotificationListener) -> RawAccess {
 
 /// One reading of the list. Blocks for the few milliseconds the call takes (this thread is not the UI's). `None` when the list could
 /// not be had this time although access is granted (a passing error of Windows' notification service): that is not an empty list.
-/// `rich`: also read Windows' database (opening argument, pictures, tag and group: what the pop-up cards use). The bell's panel does
-/// not use any of it, so its 2 s poll asks for `false`: no database read there, and a busy database cannot make `Toast::rich` flip
-/// between `Some` and `None` (which `Toast`'s `==` sees as a change and redraws the panel for).
-fn read(listener: Option<&UserNotificationListener>, rich: bool) -> Option<Snapshot> {
+/// Windows' database (opening argument, pictures, tag and group: what the pop-up cards use, see [`read_changed`]) is not read: the
+/// bell's panel uses none of it, and a busy database cannot make `Toast::rich` flip between `Some` and `None` (which `Toast`'s `==`
+/// sees as a change and redraws the panel for).
+fn read(listener: Option<&UserNotificationListener>) -> Option<Snapshot> {
     let Some(l) = listener else { return Some(Snapshot::empty(Access::Unavailable)) };
+    let (access, items) = items(l)?;
+    Some(snapshot(access, &items))
+}
+
+/// The access and the notifications Windows lists now, none of them read yet (no item when the access does not allow the reading).
+/// `None` when the list could not be had this time.
+fn items(l: &UserNotificationListener) -> Option<(Access, Vec<UserNotification>)> {
     let access = access_of(raw_access(l));
     if !access.may_read() {
-        return Some(Snapshot::empty(access));
+        return Some((access, Vec::new()));
     }
     let list = l.GetNotificationsAsync(NotificationKinds::Toast).ok().and_then(|op| op.join().ok())?;
     let n = list.Size().unwrap_or(0);
-    let mut toasts: Vec<Toast> = (0..n).filter_map(|i| list.GetAt(i).ok()).filter_map(|item| read_toast(&item)).collect();
-    // (the opening argument, pictures and buttons, from Windows' database; when it cannot be read the toasts stay as they are)
-    if rich {
-        super::store::enrich_from_disk(&mut toasts);
-    }
-    Some(Snapshot { access, toasts, remove_refused: false })
+    Some((access, (0..n).filter_map(|i| list.GetAt(i).ok()).collect()))
+}
+
+/// The items read in full: about fifteen calls into Windows for each.
+fn snapshot(access: Access, items: &[UserNotification]) -> Snapshot {
+    Snapshot { access, toasts: items.iter().filter_map(read_toast).collect(), remove_refused: false }
 }
 
 fn read_toast(n: &UserNotification) -> Option<Toast> {
@@ -248,16 +255,37 @@ pub fn access_now() -> Access {
     }
 }
 
-/// The whole list, read once on the calling thread (a worker; it starts COM as MTA): for the pop-up's fast path, which needs the
-/// texts of the new notifications and not only a count. `None` when the list cannot be read this time. The caller keeps the texts
+/// What [`read_changed`] found.
+pub enum Reading {
+    /// The list holds the notifications the caller knows, in the same order: only their ids were asked for.
+    Same,
+    Changed(Snapshot),
+}
+
+/// The list, read once on the calling thread (a worker; it starts COM as MTA), in full only when its ids are not the ones of
+/// `known`: for the pop-up's fast path, which needs the texts of the new notifications and not only a count. `None` when the list
+/// cannot be read this time. The caller keeps the texts
 /// only as long as it needs them and never logs them.
-pub fn read_now() -> Option<Snapshot> {
+///
+/// `known`: the ids of the caller's last reading. This runs every 2 s at least while the dock's pop-ups are on, and nearly every time
+/// the list is the one of the reading before. Reading it in full again cost the dock most of its processor time on the user's
+/// machine (07/12/2026: 3 s of CPU a minute between this thread and the one Windows answers the calls on, of 4.4 s for the whole
+/// dock at rest), so the ids are compared first: one call for each notification instead of about fifteen and the database. What
+/// the pop-ups take from a reading hangs on the ids alone (`super::fresh_since`), so a list with the same ids has nothing for them.
+pub fn read_changed(known: Option<&[u32]>) -> Option<Reading> {
     if let Some(f) = fake_from_env() {
-        return Some(fake_snapshot(f, &fake_toasts(now_unix())));
+        return Some(Reading::Changed(fake_snapshot(f, &fake_toasts(now_unix()))));
     }
     init_mta();
     let l = UserNotificationListener::Current().ok()?;
-    read(Some(&l), true)
+    let (access, items) = items(&l)?;
+    if access.may_read() && known.is_some_and(|known| super::same_list(items.iter().map(|n| n.Id().ok()), known)) {
+        return Some(Reading::Same);
+    }
+    let mut s = snapshot(access, &items);
+    // (the opening argument, pictures and buttons, from Windows' database; when it cannot be read the toasts stay as they are)
+    super::store::enrich_from_disk(&mut s.toasts);
+    Some(Reading::Changed(s))
 }
 
 /// The ids of the notifications Windows lists now, read once on the calling thread (a worker; it starts COM as MTA), without the
@@ -270,6 +298,6 @@ pub fn ids_now() -> Option<(Access, Vec<u32>)> {
     }
     init_mta();
     let l = UserNotificationListener::Current().ok()?;
-    let s = read(Some(&l), false)?;
-    Some((s.access, s.toasts.iter().map(|t| t.id).collect()))
+    let (access, items) = items(&l)?;
+    Some((access, items.iter().filter_map(|n| n.Id().ok()).collect()))
 }

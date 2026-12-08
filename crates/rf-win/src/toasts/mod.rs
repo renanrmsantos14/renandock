@@ -442,8 +442,10 @@ pub const FAST_MIN_GAP: Duration = Duration::from_millis(250);
 pub const FAST_SETTLE: Duration = Duration::from_millis(150);
 pub const FAST_BURST_CAP: Duration = Duration::from_millis(500);
 /// The fast path also reads when the folder has said nothing for this long. A new notification does not touch the folder on every
-/// Windows: on Windows Server 2025 (the CI's runner) no change was ever reported, and without this read no pop-up came at all. One
-/// read is 8 to 10 ms, so this costs about half a percent of one core, and only while the dock's pop-ups are on.
+/// Windows: on Windows Server 2025 (the CI's runner) no change was ever reported, and without this read no pop-up came at all. It
+/// runs only while the dock's pop-ups are on, and it must stay cheap: with some 180 notifications kept by Windows, reading them all
+/// in full every time took 5 % of one core (the user's machine, 07/12/2026), so a list with the ids of the reading before is not
+/// read again (`listener::read_changed`).
 pub const FAST_BACKSTOP: Duration = Duration::from_secs(2);
 /// How often the fast path looks at the database's write-ahead log (`hint::wal_stamp`): one open, one size and time, one close, so
 /// a new notification is read about [`FAST_PROBE`] + [`FAST_SETTLE`] after it was shown instead of up to [`FAST_BACKSTOP`].
@@ -603,6 +605,12 @@ pub fn fresh_since(seen: &mut SeenSet, read: &[Toast], first_read: bool, since: 
         out.push(t.clone());
     }
     out
+}
+
+/// Whether the list holds exactly the notifications of the last reading, in the same order. `listed`: the id of each notification
+/// listed now (`None`: Windows would not say it, and then the list is read in full, as a reading always was).
+pub fn same_list(listed: impl IntoIterator<Item = Option<u32>>, known: &[u32]) -> bool {
+    listed.into_iter().eq(known.iter().map(|id| Some(*id)))
 }
 
 // ------------------------------------------------------------------ the clock (Windows)
@@ -933,6 +941,18 @@ mod tests {
         assert_eq!(t.due(Some(b)), Some(at(b, 250)), "a change is read at its own pace");
         t.set_paused(true, at(b, 200));
         assert_eq!(t.due(Some(b)), None, "nothing while the panel is open");
+    }
+
+    #[test]
+    fn a_list_is_the_same_only_with_the_same_ids_in_the_same_order() {
+        let ids = |l: &[u32]| l.iter().map(|id| Some(*id)).collect::<Vec<_>>();
+        assert!(same_list(ids(&[3, 1, 2]), &[3, 1, 2]));
+        assert!(same_list(ids(&[]), &[]), "an empty list that stays empty");
+        assert!(!same_list(ids(&[1, 2, 3]), &[3, 1, 2]), "another order is read again: nothing is assumed of it");
+        assert!(!same_list(ids(&[3, 1, 2, 4]), &[3, 1, 2]), "one arrived");
+        assert!(!same_list(ids(&[3, 1]), &[3, 1, 2]), "one left");
+        assert!(!same_list(ids(&[3, 1, 9]), &[3, 1, 2]), "one left and another arrived");
+        assert!(!same_list([Some(3), None, Some(2)], &[3, 1, 2]), "an id Windows would not say is never taken as known");
     }
 
     #[test]

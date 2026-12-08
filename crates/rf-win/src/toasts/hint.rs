@@ -15,7 +15,9 @@
 //! person waiting: measured on the notebook (04/12/2026), `wpndatabase.db-wal` grows 2 to 4 ms after a toast is shown, but Windows keeps
 //! it open and the folder reports nothing until someone else opens the file, so every pop-up waited for the 2 s read. So the fast path
 //! also looks at that file every [`super::FAST_PROBE`] through a handle of its own ([`wal_stamp`]: open, size and time, close; no
-//! read of the database) and takes a change as a hint. A [`FullRead`] holds only the
+//! read of the database) and takes a change as a hint. A read of a list that holds the ids of the read before asks Windows for
+//! nothing but those ids ([`super::listener::read_changed`]) and is told again as it was, with nothing new: the app still hears
+//! of every read, since its pop-ups and its queue also go by the clock. A [`FullRead`] holds only the
 //! notifications that are new ([`super::fresh`]) plus the program of every notification of the list (for the count, which the app
 //! filters by its rules). One worker rather than a sibling because the folder watch, the pause while the panel is open and the
 //! channel already exist here, and two workers would watch the same folder and read the same list twice.
@@ -26,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
+use super::listener::Reading;
 use super::{Access, HintTimer, Pacing, SeenSet, Toast};
 use crate::sysstatus::{Subscription, init_mta};
 use crate::watch::DirWatch;
@@ -153,6 +156,10 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
         let mut since: Option<i64> = None;
         // (full reads in a row that gave nothing, see below)
         let mut failed_reads = 0u8;
+        // (the ids and the programs of the last full read that could be read: while Windows lists the same ids, that read is told
+        // again and nothing else is asked of Windows, see `listener::read_changed`. `None` whenever the next read must announce or
+        // fill `seen` by itself: `first_read`, a list that could not be read)
+        let mut listed: Option<(Vec<u32>, Vec<String>)> = None;
         let mut next_probe = Instant::now();
         loop {
             let probing = full && !paused && wal.is_some();
@@ -186,6 +193,7 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
                     // arrives after it closed is, see `fresh_since`)
                     if p {
                         first_read = true;
+                        listed = None;
                         since = None;
                     } else if first_read {
                         since = Some(super::now_unix());
@@ -195,6 +203,7 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
                     full = on;
                     seen = SeenSet::default();
                     first_read = true;
+                    listed = None;
                     since = None;
                     // (the count told before may no longer be the one the app shows: tell the next one even when equal)
                     last = None;
@@ -222,7 +231,11 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
                     timer.read_done();
                     if full {
                         last_read = Some(Instant::now());
-                        if let Some(s) = super::listener::read_now() {
+                        let reading = super::listener::read_changed(listed.as_ref().map(|(ids, _)| ids.as_slice()));
+                        if let (Some(Reading::Same), Some((ids, apps))) = (&reading, &listed) {
+                            failed_reads = 0;
+                            on_full(FullRead { access: Access::Granted, apps: apps.clone(), ids: ids.clone(), fresh: Vec::new() });
+                        } else if let Some(Reading::Changed(s)) = reading {
                             // (an unreadable list is empty, not gone: it must not empty `seen`, or the notifications still there would
                             // count as new, and pop up again, when the access comes back)
                             let fresh = if s.access.may_read() {
@@ -238,13 +251,15 @@ pub fn start(callback: impl Fn(DotCount) + Send + 'static, on_full: impl Fn(Full
                             };
                             failed_reads = 0;
                             log::debug!("notifications: full read, access {:?}, {} in the list, {} new", s.access, s.toasts.len(), fresh.len());
-                            let apps = s.toasts.iter().map(|t| t.app_id.clone()).collect();
-                            let ids = s.toasts.iter().map(|t| t.id).collect();
+                            let apps: Vec<String> = s.toasts.iter().map(|t| t.app_id.clone()).collect();
+                            let ids: Vec<u32> = s.toasts.iter().map(|t| t.id).collect();
+                            listed = s.access.may_read().then(|| (ids.clone(), apps.clone()));
                             on_full(FullRead { access: s.access, apps, ids, fresh });
                         } else {
                             // the list cannot be had although the access is there (Windows' notification service is restarting, or
                             // gone): once is a passing error, twice in a row is told as "unavailable", so the app gives Windows its
                             // banners back instead of keeping them silenced with no pop-up of ours to stand in
+                            listed = None;
                             failed_reads = failed_reads.saturating_add(1);
                             if failed_reads == 2 {
                                 log::warn!("notifications: the list could not be read twice in a row; told as unavailable");
