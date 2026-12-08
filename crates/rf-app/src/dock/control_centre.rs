@@ -79,6 +79,7 @@ enum Switch {
     Radio(RadioKind),
     Wired,
 }
+use rf_win::sysstatus::quiet;
 use rf_win::sysstatus::toggles::{self, PowerMode};
 use rf_win::sysstatus::wifi::{self, Listing, WifiSnapshot};
 
@@ -438,7 +439,7 @@ impl CcView {
     }
 
     fn quick_state(&self) -> QuickState {
-        QuickState { dark: self.dark, awake: toggles::is_awake(), power: self.power }
+        QuickState { dark: self.dark, awake: toggles::is_awake(), power: self.power, quiet: quiet::cached() == Some(true) }
     }
 
     /// The quick buttons the row shows now (`cc_model::quick_buttons`).
@@ -869,7 +870,11 @@ impl CcView {
         // of them again every few seconds while the panel is open
         let seen = cx.spawn(async move |this, cx| {
             loop {
-                let read = cx.background_executor().spawn(async { (inuse::read(), toggles::is_dark(), toggles::power_mode()) }).await;
+                // ("do not disturb" too: kept in `quiet::cached`, which the quick buttons draw from)
+                let read = cx.background_executor().spawn(async {
+                    quiet::read();
+                    (inuse::read(), toggles::is_dark(), toggles::power_mode())
+                }).await;
                 if this.update(cx, |me, cx| me.apply(Ev::Seen(read.0, read.1, read.2), cx)).is_err() {
                     break;
                 }
@@ -990,7 +995,7 @@ impl CcView {
         cx.defer(|cx| super::panel::close(CloseCause::Chosen, cx));
     }
 
-    /// A press on a quick button: the three that switch something do it (and show it at once); the others open their page or
+    /// A press on a quick button: the ones that switch something do it (and show it at once); the others open their page or
     /// panel of Windows, and the panel goes.
     fn press_quick(&mut self, q: Quick, cx: &mut Context<Self>) {
         if !self.shown || self.closing {
@@ -1019,6 +1024,20 @@ impl CcView {
                 });
                 cx.defer(|cx| super::panel::close(CloseCause::Chosen, cx));
                 return;
+            }
+            // ("do not disturb" switches here, the panel stays; a Windows whose switch could not be read gets its page, as before)
+            Quick::Focus if quiet::cached().is_some() => {
+                let on = quiet::cached() != Some(true);
+                cx.spawn(async move |this, cx| {
+                    let after = cx.background_executor().spawn(async move { quiet::write(on) }).await;
+                    let _ = this.update(cx, |me, cx| {
+                        if after.is_none() {
+                            me.open_settings("ms-settings:notifications", cx);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             Quick::NightLight | Quick::Focus | Quick::Airplane | Quick::Cast => {
                 if let Some(page) = q.page() {

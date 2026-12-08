@@ -42,6 +42,7 @@ use gpui_kit::*;
 use rf_win::dock::IconSource;
 use rf_win::dock::clock;
 use rf_win::dock::panel::{self as geo, CloseCause};
+use rf_win::sysstatus::quiet;
 use rf_win::toasts::listener::{self, Watch};
 use rf_win::toasts::{self, Access, Group, Snapshot, Toast};
 
@@ -189,6 +190,12 @@ impl NotifView {
         self.reported = self.height(cx);
         self.start_live(cx);
         notif_state::panel_open(true, cx);
+        // (Windows' "do not disturb", for the button in the heading: asked off this thread, drawn when it answers)
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().spawn(async { quiet::read() }).await;
+            let _ = this.update(cx, |me, cx| if me.shown { cx.notify() });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -327,6 +334,35 @@ impl NotifView {
         if self.live_now() && self.can_remove() && !self.is_leaving(id) {
             self.leave(vec![id], Gone::One(id), cx);
         }
+    }
+
+    /// The bell in the heading: switches Windows' "do not disturb" and the panel stays. On a Windows whose switch could not be read,
+    /// Settings' page of notifications opens and the panel goes.
+    fn toggle_quiet(&mut self, cx: &mut Context<Self>) {
+        if !self.live_now() {
+            return;
+        }
+        let Some(now) = quiet::cached() else { return self.open_quiet_page(cx) };
+        cx.spawn(async move |this, cx| {
+            let after = cx.background_executor().spawn(async move { quiet::write(!now) }).await;
+            let _ = this.update(cx, |me, cx| {
+                if after.is_none() {
+                    me.open_quiet_page(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_quiet_page(&mut self, cx: &mut Context<Self>) {
+        if !self.live_now() {
+            return;
+        }
+        self.closing = true;
+        panel_parts::open_uri("ms-settings:notifications");
+        cx.defer(|cx| super::panel::close(CloseCause::Chosen, cx));
     }
 
     fn clear_all(&mut self, cx: &mut Context<Self>) {
@@ -557,6 +593,34 @@ impl NotifView {
         column.into_any_element()
     }
 
+    /// The "do not disturb" button of the heading: the crossed bell, lit in the accent while it is on (as the control centre's).
+    fn render_quiet(&self, look: &Look, cx: &mut Context<Self>) -> AnyElement {
+        let focus = self.stop("notif-quiet", 0, cx);
+        let on = quiet::cached() == Some(true);
+        let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
+        let (fill, glyph, ring) = if on { (look.accent, look.on_accent, look.on_accent) } else { (transparent_black(), look.pal.text().hsla(), look.accent) };
+        div()
+            .id("notif-quiet")
+            .size(px(30.))
+            .mr(px(4.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_2()
+            .border_color(transparent_black())
+            .bg(fill)
+            .cursor_pointer()
+            .track_focus(&focus)
+            .focus_visible(move |s| s.border_color(ring))
+            .when(!on, |d| d.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)))
+            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Rahatsız etmeyin")).build(w, cx))
+            .child(Icon::new(L::BellOff).size(px(15.)).text_color(glyph))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_quiet(cx)))
+            .into_any_element()
+    }
+
     fn render_header(&self, look: &Look, show_clear: bool, cx: &mut Context<Self>) -> AnyElement {
         let focus = self.stop("notif-clear", 0, cx);
         let (hover, pressed, ring) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla(), look.accent);
@@ -566,6 +630,7 @@ impl NotifView {
             .items_center()
             .px(px(4.))
             .child(div().flex_1().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(t!("Bildirimler")))
+            .child(self.render_quiet(look, cx))
             .when(show_clear, |d| {
                 d.child(
                     div()
