@@ -204,17 +204,10 @@ impl HideWorld for RealWorld {
         crate::dock::system::give_back_edge();
     }
 
-    fn explorer_keeps_no_strip(&mut self) -> bool {
-        // (read-only: Explorer's own word about its taskbar; `None` - it did not answer - is "not known")
-        crate::taskbar_autohide::get() == Some(true)
-    }
-
-    fn dock_lend_band(&mut self, on: bool) {
-        crate::dock::system::lend_band(on);
-    }
-
-    fn dock_band_registered(&mut self) -> Option<[i32; 4]> {
-        crate::dock::system::registered_band().map(|r| [r.left, r.top, r.right, r.bottom])
+    fn explorer_keeps_no_strip(&mut self) -> Option<bool> {
+        // (read-only: Explorer's own word about its taskbar. Only a "yes" is believed at once: a "no" may be the host not having
+        // turned the taskbar's auto-hide on yet, or Explorer not being there to answer, and an edge taken on it is not given back.)
+        (crate::taskbar_autohide::get() == Some(true)).then_some(true)
     }
 
     fn any_fullscreen(&mut self) -> bool {
