@@ -313,44 +313,45 @@ pub fn originals_to_save(already: &[WorkAreaRec], changes: &[WorkChange]) -> Vec
     out
 }
 
-/// Answers to a work area taken back: the first at once, each next one only after a pause twice as long as the one before
-/// (`first_gap_ms` up to `max_gap_ms`), and the pauses start over when nobody asked for `max_gap_ms`. A work area that Explorer
-/// recomputes now and then (a program starting, Steam did it twice within seconds) is set again within seconds; one that it keeps
-/// taking back is answered at most once per `max_gap_ms` after a few tries, so the two never fight. A plain "once a minute" left
-/// maximised windows under the dock for up to a minute after the second recompute (issues 883, 888).
+/// Answers to a work area taken back, AT ONCE: `most` of them in a row, and one more for every `refill_ms` that passed (never more
+/// than `most` saved up). Explorer recomputes the work area a few times within seconds when its own taskbar comes out of hiding and
+/// goes back (four times in eight seconds on a user's PC, every time a dock panel was opened); a pause after the first answer left
+/// the maximised window over the dock for seconds each time. Only a real loop - Explorer answering every one of our sets with one
+/// of its own - runs the answers out, and then it is answered once per `refill_ms`, so the two never fight. (Growing pauses after the first
+/// answer, as before, left maximised windows under the dock for seconds after the second recompute: issues 883, 888.)
 #[derive(Clone, Debug)]
-pub struct Backoff {
-    first_gap_ms: u64,
-    max_gap_ms: u64,
-    /// When the last answer was allowed, and the pause before the next one.
-    last_allowed: Option<(u64, u64)>,
-    /// When anyone last asked, allowed or not: a fight that goes on keeps the pauses long.
-    last_asked: u64,
+pub struct Burst {
+    most: u32,
+    refill_ms: u64,
+    left: u32,
+    /// From when the next refill counts.
+    since_ms: u64,
 }
 
-impl Backoff {
-    pub fn new(first_gap_ms: u64, max_gap_ms: u64) -> Backoff {
-        Backoff { first_gap_ms, max_gap_ms, last_allowed: None, last_asked: 0 }
+impl Burst {
+    pub fn new(most: u32, refill_ms: u64) -> Burst {
+        Burst { most, refill_ms, left: most, since_ms: 0 }
     }
 
     pub fn allow(&mut self, now_ms: u64) -> bool {
-        let quiet = now_ms.saturating_sub(self.last_asked) >= self.max_gap_ms;
-        self.last_asked = now_ms;
-        let gap = match self.last_allowed {
-            Some((at, gap)) if !quiet => {
-                if now_ms.saturating_sub(at) < gap {
-                    return false;
-                }
-                (gap * 2).min(self.max_gap_ms)
-            }
-            _ => self.first_gap_ms,
-        };
-        self.last_allowed = Some((now_ms, gap));
+        let back = (now_ms.saturating_sub(self.since_ms) / self.refill_ms).min(u64::from(self.most)) as u32;
+        if self.left.saturating_add(back) >= self.most {
+            // full: an unused answer is not saved up beyond `most`, and the next refill counts from now
+            self.left = self.most;
+            self.since_ms = now_ms;
+        } else {
+            self.left += back;
+            self.since_ms += u64::from(back) * self.refill_ms;
+        }
+        if self.left == 0 {
+            return false;
+        }
+        self.left -= 1;
         true
     }
 
     pub fn reset(&mut self) {
-        self.last_allowed = None;
+        self.left = self.most;
     }
 }
 
@@ -481,27 +482,22 @@ mod tests {
     }
 
     #[test]
-    fn the_backoff_answers_at_once_then_with_growing_pauses_and_starts_over_after_quiet() {
-        let mut b = Backoff::new(2_000, 60_000);
-        assert!(b.allow(0), "the first answer is at once");
-        assert!(!b.allow(1_000));
-        assert!(b.allow(2_000), "after the first pause");
-        assert!(!b.allow(5_000));
-        assert!(b.allow(6_000), "after a pause twice as long");
-        // asked every second for ten minutes: the pauses grow to the longest and stay there
-        let allowed: Vec<u64> = (7..600).map(|s| s * 1_000).filter(|&t| b.allow(t)).collect();
-        assert_eq!(allowed[..4], [14_000, 30_000, 62_000, 122_000]);
-        assert!(allowed[2..].windows(2).all(|w| w[1] - w[0] >= 60_000), "{allowed:?}");
-        // a minute of quiet: the next one is at once again, and so is its pause short
-        assert!(b.allow(700_000));
-        assert!(b.allow(702_000));
-    }
-
-    #[test]
-    fn a_reset_backoff_answers_at_once() {
-        let mut b = Backoff::new(2_000, 60_000);
-        assert!(b.allow(0) && b.allow(2_000) && !b.allow(3_000));
+    fn the_burst_answers_a_run_at_once_and_a_loop_once_per_refill() {
+        let mut b = Burst::new(8, 5_000);
+        // long after the start: full, but nothing is saved up beyond the most
+        let t0 = 1_000_000;
+        let run: Vec<bool> = (0..12).map(|i| b.allow(t0 + i * 100)).collect();
+        assert_eq!(run.iter().filter(|a| **a).count(), 8, "{run:?}");
+        assert!(run[..8].iter().all(|a| *a) && run[8..].iter().all(|a| !*a), "{run:?}");
+        // asked ten times a second for a minute: one answer per refill
+        let allowed: Vec<u64> = (12..612).map(|i| t0 + i * 100).filter(|&t| b.allow(t)).collect();
+        assert_eq!(allowed.len(), 12, "{allowed:?}");
+        assert!(allowed.windows(2).all(|w| w[1] - w[0] == 5_000), "{allowed:?}");
+        // left alone for long enough it is full again, and no fuller
+        let later = t0 + 10_000_000;
+        assert_eq!((0..20).filter(|i| b.allow(later + i)).count(), 8);
+        // and a reset fills it at once
         b.reset();
-        assert!(b.allow(3_100));
+        assert_eq!((0..20).filter(|i| b.allow(later + 100 + i)).count(), 8);
     }
 }

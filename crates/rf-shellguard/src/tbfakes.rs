@@ -77,6 +77,14 @@ pub struct FakeWorld {
     pub dock_band: Option<i32>,
     /// The band the dock registers again when it is given the edge back.
     pub dock_wants_band: Option<i32>,
+    /// Explorer's taskbar hides itself: it reserves no strip, so the work area Explorer computes is the whole monitor less the band
+    /// of a registered dock. (`explorer_retakes` is what such an Explorer does whenever it likes.)
+    pub explorer_autohide: bool,
+    /// Explorer does not count the dock's registered band when it recomputes (seen on the user's PC with a band that was registered
+    /// again after it had been given up).
+    pub band_not_counted: bool,
+    /// Explorer does not say whether its taskbar hides itself (the host is still switching it, or the question is lost on its way).
+    pub strip_question_lost: bool,
     pub monitors: Vec<MonitorGeom>,
     pub work_sets: Vec<[i32; 4]>,
     pub work_fails: bool,
@@ -120,6 +128,9 @@ impl FakeWorld {
             dock_looks: 0,
             dock_band: None,
             dock_wants_band: None,
+            explorer_autohide: false,
+            band_not_counted: false,
+            strip_question_lost: false,
             monitors: vec![],
             work_sets: vec![],
             work_fails: false,
@@ -144,13 +155,20 @@ impl FakeWorld {
     }
 
     /// Explorer computes the primary monitor's work area from its toolbars: the taskbar's strip if it is shown OR hidden (a hidden
-    /// taskbar keeps its strip), less the dock's band when one is registered.
+    /// taskbar keeps its strip; one that hides itself has none), less the dock's band when one is registered.
     pub fn explorer_recomputes(&mut self, band: Option<i32>) {
         let bar = self.desktop.borrow().iter().find(|w| w.class == PRIMARY).map(|w| w.rect);
+        let autohide = self.explorer_autohide;
         if let (Some(bar), Some(m)) = (bar, self.monitors.iter_mut().find(|m| m.primary)) {
-            let strip = crate::tbwork::without_strip(m.rect, bar);
+            let strip = if autohide { m.rect } else { crate::tbwork::without_strip(m.rect, bar) };
             m.work = band.map_or(strip, |t| crate::tbwork::monitor_less_band(strip, t));
         }
+    }
+
+    /// Explorer recomputes the primary monitor's work area by itself, as it does whenever it likes (its taskbar coming out of hiding
+    /// and going back, a panel opening): with a taskbar that hides itself that is the whole monitor less a registered band.
+    pub fn explorer_retakes(&mut self) {
+        self.explorer_recomputes(self.dock_band.filter(|_| !self.band_not_counted));
     }
 
     pub fn pos(&self, prefix: &str) -> Option<usize> {
@@ -254,6 +272,9 @@ impl HideWorld for FakeWorld {
             self.explorer_recomputes(None);
         }
         ready
+    }
+    fn explorer_keeps_no_strip(&mut self) -> Option<bool> {
+        (!self.strip_question_lost).then_some(self.explorer_autohide)
     }
     fn dock_give_back_edge(&mut self) {
         self.calls.push("dock.give".into());

@@ -1,0 +1,87 @@
+name: Diag (dock, CPU e área de trabalho)
+
+# Mede o dock num Windows de verdade (runner do GitHub), na main e neste branch, com o mesmo roteiro (tools/diag/dock-perf.ps1): CPU
+# parado do processo e de cada thread, memória, tempo até a 1ª janela e quanto tempo uma janela maximizada fica por cima do dock
+# quando o Explorer recalcula a área de trabalho. O trabalho "comparar" põe os dois lado a lado no resumo. Só por botão (Actions >
+# Diag > Run workflow), ou quando este arquivo ou o roteiro mudam.
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/diag-dock-perf.yml', 'tools/diag/dock-perf.ps1']
+
+concurrency:
+  group: diag-dock-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  medir:
+    strategy:
+      fail-fast: false
+      matrix:
+        lado: [antes, depois]
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RENANDOCK_CONFIG_DIR: D:\rdcfg
+      RUST_LOG: warn
+      OUT: D:\diag
+      DIAG_REF: ${{ matrix.lado == 'antes' && 'main' || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.lado == 'antes' && 'main' || github.sha }}
+      # (o roteiro é sempre o deste branch, também para medir a main)
+      - uses: actions/checkout@v4
+        with:
+          path: _diag
+          sparse-checkout: tools/diag
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # (o cache da prova de UI: as mesmas opções de compilação)
+          shared-key: ui-proof
+          save-if: false
+      - name: Build
+        shell: bash
+        run: |
+          cargo build --locked -p rf-app --bin renandock --bin directlook --config 'profile.dev.package."*".opt-level=1'
+          cargo build --locked -p rf-shellguard --bin renandock-shellguard --config 'profile.dev.package."*".opt-level=1'
+          cargo build --locked -p rf-win --example dock_say --config 'profile.dev.package."*".opt-level=1'
+      # (o roteiro encerra, pelo PID, só o que ele mesmo abriu; o runner é descartado em seguida)
+      - name: Medir
+        shell: powershell
+        run: '& .\_diag\tools\diag\dock-perf.ps1'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diag-dock-${{ matrix.lado }}
+          path: D:\diag
+
+  comparar:
+    needs: medir
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: d
+      - name: Lado a lado
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json
+          def load(side):
+              try:
+                  return json.load(open(f"d/diag-dock-{side}/resumo.json", encoding="utf-8-sig"))
+              except Exception as e:
+                  return {"ref": f"{side}: sem resumo ({e})"}
+          a, b = load("antes"), load("depois")
+          print(f"| medida | {a.get('ref')} | {b.get('ref')} | mudança |")
+          print("|---|---:|---:|---:|")
+          for k in ["subida_ms", "cpu_parado_ms_min", "cpu_maximizada_ms_min", "reserva", "recalculos", "area_por_cima_ms", "area_trecho_ms", "area_vezes", "janela_por_cima_ms", "janela_trecho_ms", "janela_vezes"]:
+              x, y = a.get(k), b.get(k)
+              d = ""
+              if isinstance(x, (int, float)) and not isinstance(x, bool) and isinstance(y, (int, float)) and x:
+                  d = f"{(y - x) * 100 / x:+.0f} %"
+              print(f"| {k} | {x} | {y} | {d} |")
+          PY

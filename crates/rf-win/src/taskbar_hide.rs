@@ -204,6 +204,12 @@ impl HideWorld for RealWorld {
         crate::dock::system::give_back_edge();
     }
 
+    fn explorer_keeps_no_strip(&mut self) -> Option<bool> {
+        // (read-only: Explorer's own word about its taskbar. Only a "yes" is believed at once: a "no" may be the host not having
+        // turned the taskbar's auto-hide on yet, or Explorer not being there to answer, and an edge taken on it is not given back.)
+        (crate::taskbar_autohide::get() == Some(true)).then_some(true)
+    }
+
     fn any_fullscreen(&mut self) -> bool {
         self.monitors().into_iter().any(|m| {
             let [l, t, r, b] = m.rect;
@@ -396,7 +402,10 @@ const TIMER_EDGE: usize = 5;
 const EDGE_LOOK_MS: u32 = 100;
 const TICK_MS: u32 = 1_000;
 const DISPLAY_DEBOUNCE_MS: u32 = 400;
-const WORK_DEBOUNCE_MS: u32 = 300;
+/// From Explorer's work-area broadcast to the look at it. Short: a maximised window lies over the dock for as long as it lasts (it
+/// was 300 ms, and seen on every recompute). It stays a timer: the broadcast also arrives while this thread is inside its own call
+/// that sets the work area, and several of them in a row are one look.
+const WORK_DEBOUNCE_MS: u32 = 20;
 /// Explorer creates the secondary taskbars a moment after `TaskbarCreated`: look again after these.
 const FOLLOW_MS: [u32; 2] = [700, 2_500];
 
