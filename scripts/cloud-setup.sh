@@ -55,6 +55,7 @@ log "Baixando dependências (cargo fetch --locked)"
 cargo +stable fetch --locked --target "$TARGET" >/dev/null
 
 # ---------- Checagem rápida (não compila nada) ----------
-cargo +stable metadata --locked --offline --format-version 1 --filter-platform "$TARGET" >/dev/null
+# (--no-deps: o resolve completo pediria também as crates só de Linux, que o fetch por alvo não baixa)
+cargo +stable metadata --locked --no-deps --format-version 1 >/dev/null
 x86_64-w64-mingw32-gcc --version >/dev/null
 log "Pronto."

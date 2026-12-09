@@ -5,10 +5,11 @@ set -uo pipefail
 [ "${CLAUDE_CODE_REMOTE:-}" = "true" ] || exit 0
 
 cd "${CLAUDE_PROJECT_DIR:-$(dirname "$0")/../..}"
-LOG=/tmp/cloud-setup.log
-rm -f /tmp/cloud-setup.done
+LOG="${CLOUD_SETUP_LOG:-/tmp/cloud-setup.log}"   # (CLOUD_SETUP_LOG só nos testes locais)
+DONE="${LOG%.log}.done"
+rm -f "$DONE"
 if bash scripts/cloud-setup.sh >> "$LOG" 2>&1; then
-  touch /tmp/cloud-setup.done
+  touch "$DONE"
   grep '^\[cloud-setup\]' "$LOG" | tail -1
 else
   # Não bloqueia a sessão: o resumo entra no contexto para a sessão relatar e corrigir.
