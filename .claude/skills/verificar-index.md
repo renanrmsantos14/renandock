@@ -1,0 +1,2 @@
+- verificar-notificacoes | crates/rf-win/src/toasts/**, crates/rf-app/src/dock/notif_*.rs, crates/rf-app/src/dock/banner_life.rs | sino, pop-ups próprios, silenciar/restaurar pop-ups do Windows e regras por app
+- verificar-area-de-trabalho | crates/rf-shellguard/src/tb*.rs, crates/rf-win/src/taskbar_hide.rs, crates/rf-win/src/taskbar_autohide.rs, crates/rf-win/src/dock/system.rs, docs/design/taskbar-hide.md, tools/diag/**, .github/workflows/diag-dock-perf.yml | janela maximizada nunca cobre o dock (borda, área de trabalho, barra do Explorer)
