@@ -1,6 +1,9 @@
 /target
 *.pdb
-/.claude/
+/.claude/*
+!/.claude/skills/
+!/.claude/hooks/
+!/.claude/settings.json
 .superpowers/
 /notes/
 /renandockcom/
