@@ -28,28 +28,33 @@ use windows::core::{PCWSTR, PWSTR};
 
 const WAIT_TIMEOUT: u32 = 0x102;
 
-/// A started guard: the process handle, ours alone, closed when dropped (which does not end the process).
-pub(crate) struct GuardProc(HANDLE);
+/// A started guard: the process handle, ours alone, closed when dropped (which does not end the process). Kept as a number so the
+/// owner stays `Send` (the hiding world moves to its own thread).
+pub(crate) struct GuardProc(isize);
 
 impl GuardProc {
+    fn h(&self) -> HANDLE {
+        HANDLE(self.0 as *mut c_void)
+    }
+
     pub(crate) fn running(&self) -> bool {
         // SAFETY: the handle is ours and open.
-        unsafe { WaitForSingleObject(self.0, 0) }.0 == WAIT_TIMEOUT
+        unsafe { WaitForSingleObject(self.h(), 0) }.0 == WAIT_TIMEOUT
     }
 
     /// Ends the guard and waits (a short while) for it to be gone.
     pub(crate) fn kill(self) {
         // SAFETY: as above; a process that ended already makes TerminateProcess fail, which is fine.
         unsafe {
-            let _ = TerminateProcess(self.0, 1);
-            let _ = WaitForSingleObject(self.0, 5_000);
+            let _ = TerminateProcess(self.h(), 1);
+            let _ = WaitForSingleObject(self.h(), 5_000);
         }
     }
 }
 
 impl From<Child> for GuardProc {
     fn from(c: Child) -> GuardProc {
-        GuardProc(HANDLE(c.into_raw_handle()))
+        GuardProc(c.into_raw_handle() as isize)
     }
 }
 
@@ -57,7 +62,7 @@ impl Drop for GuardProc {
     fn drop(&mut self) {
         // SAFETY: the handle is ours and closed only here.
         unsafe {
-            let _ = CloseHandle(self.0);
+            let _ = CloseHandle(self.h());
         }
     }
 }
@@ -153,7 +158,7 @@ pub(crate) fn spawn_under_shell(exe: &Path, args: &[&OsStr], flags: u32) -> Resu
         drop(buf);
         made.map_err(|e| format!("start under the shell: {e}"))?;
         let _ = CloseHandle(pi.hThread);
-        Ok(GuardProc(pi.hProcess))
+        Ok(GuardProc(pi.hProcess.0 as isize))
     }
 }
 
