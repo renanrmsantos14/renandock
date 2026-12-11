@@ -151,6 +151,9 @@ pub struct MiddleIsland {
     /// (a preview opens 400 ms after the pointer came, when the bell is still easing in, and the pointer then goes into the preview, so
     /// the bell shrinks away).
     hover_ix: Option<usize>,
+    /// An icon said it was entered while the pointer was not on the dock (`preview::enter_is_real`). The toolkit will not say so again
+    /// when the pointer does come, so the next move over the dock asks for that icon.
+    hover_unsure: bool,
     /// The sound level the wheel last set for an app, drawn on its icon for a moment.
     vol_hud: Option<VolHud>,
     /// The part of a notch the wheel has turned so far, and the app it was turned over (a fine wheel gives parts of a notch).
@@ -261,6 +264,7 @@ impl MiddleIsland {
             refreshing: false,
             dirty: false,
             hover_ix: None,
+            hover_unsure: false,
             vol_hud: None,
             vol_rest: (String::new(), 0.0),
             vol_serial: 0,
@@ -825,9 +829,15 @@ impl MiddleIsland {
         }
         if on {
             self.hover_ix = Some(ix);
+            // (the layout moved the icon under the place the pointer left: nobody came)
+            self.hover_unsure = !self.pointer_is_here(cx);
+            if self.hover_unsure {
+                hover_preview::icon_left(self.mon, cx);
+                return;
+            }
             let info = match (self.items.get(ix), self.icon_anchor_x(ix, cx)) {
                 (Some(DockItem::App(a)), Some(anchor_x)) if a.running() => {
-                    Some(hover_preview::IconInfo { app: a.clone(), icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, glass: self.glass.clone() })
+                    Some(hover_preview::IconInfo { app: a.clone(), mon: self.mon, icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, glass: self.glass.clone() })
                 }
                 _ => None,
             };
@@ -840,8 +850,21 @@ impl MiddleIsland {
         } else if self.hover_ix == Some(ix) {
             // (a leave that arrives after the next icon's enter is not news)
             self.hover_ix = None;
-            hover_preview::icon_hover(None, cx);
+            hover_preview::icon_left(self.mon, cx);
         }
+    }
+
+    /// The real pointer is on this dock's glass (or an icon grown over it), whatever the toolkit remembers.
+    fn pointer_is_here(&self, cx: &App) -> bool {
+        let Some(glass) = host::visible_glass_rect_on(self.mon, Kind::Middle, cx) else { return true };
+        let cursor = rf_win::dock::panel::cursor();
+        // (the glass as it is drawn now: magnified, it is wider than the one at rest)
+        if cursor.is_some_and(|c| host::middle_takes_pointer(self.mon, c, cx)) {
+            return true;
+        }
+        let env = host::env_on(self.mon, cx);
+        let cursor = cursor.map(|(x, y)| if host::vertical(cx) { (y, x) } else { (x, y) });
+        rf_win::dock::preview::enter_is_real(cursor, rf_win::dock::layout::edge_axes(glass, host::dock_edge(cx)), env.scale, env.size)
     }
 
     /// A right click on item `ix`: the app menu, for an app.
@@ -1672,6 +1695,12 @@ impl Render for MiddleIsland {
                             // (a thin dock stays grown while an icon is carried along it)
                             super::thin::pointer_on_island(mon, cx);
                             return;
+                        }
+                        // (an icon entered while the pointer was elsewhere: it may be on it now)
+                        if me.hover_unsure
+                            && let Some(ix) = me.hover_ix
+                        {
+                            me.item_hover(ix, true, cx);
                         }
                         let strength = cx.global::<Settings>().dock_magnify.strength();
                         // (dock units from the rest island's left edge)

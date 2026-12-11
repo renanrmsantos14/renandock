@@ -471,6 +471,16 @@ pub fn visible_glass_rect_on(mon: MonId, kind: Kind, cx: &App) -> Option<Rect> {
     cx.try_global::<Host>()?.dock(mon)?.geo.map(|g| g.glass(kind))
 }
 
+/// Whether the screen point (device px) is on the middle island of this monitor's dock AS IT IS DRAWN NOW (the region its window was
+/// last given): the magnified glass is wider than [`visible_glass_rect_on`], and with the names under them the icons stand higher.
+/// False when no region is known.
+pub fn middle_takes_pointer(mon: MonId, (x, y): (i32, i32), cx: &App) -> bool {
+    let Some(dock) = cx.try_global::<Host>().and_then(|h| h.dock(mon)) else { return false };
+    let (Some(geo), Some(region)) = (dock.geo, dock.region.as_deref()) else { return false };
+    let window = geo.placement(Kind::Middle).window;
+    hit::takes_pointer(region, x - window.left, y - window.top)
+}
+
 /// A side island's glass as it is DRAWN NOW on this monitor's dock (device px, screen coordinates): [`visible_glass_rect_on`] with its
 /// top where a thin dock's tall side island has it at the moment. For what is placed on the island's own content (the tray strip's
 /// cells, which are centred in the glass); a panel is placed by the glass at rest, because an open panel makes the dock full.
