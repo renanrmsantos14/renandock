@@ -306,7 +306,11 @@ fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: im
         let name = if first.title.is_empty() { fallback_name(tasks) } else { first.title.clone() };
         return DockApp { key: group.to_string(), name, pinned: false, launch, icon, active: windows.contains(&foreground), windows };
     }
-    let packaged = first.app_id.as_deref().filter(|id| looks_packaged(id));
+    // A browser's installed site whose window does not say how to start it again is known to the shell by its id alone
+    // (`shell:AppsFolder\<id>`, its Start menu entry), as a packaged app is. Its program is the browser: that icon and that start
+    // would be the browser's own.
+    let web_app = is_web_app(group) && first.relaunch.is_none();
+    let packaged = first.app_id.as_deref().filter(|id| looks_packaged(id) || web_app);
     // what the window asks to be started again with comes before its own program (see `tasklist::Relaunch`)
     let again = first.relaunch.as_ref();
     let launch = match (packaged, again, &first.exe) {
@@ -321,7 +325,9 @@ fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: im
         (None, None, Some(exe)) => IconSource::File(exe.clone()),
         (None, None, None) => IconSource::Window(first.hwnd),
     };
-    DockApp { key: group.to_string(), name: fallback_name(tasks), pinned: false, launch, icon, active: windows.contains(&foreground), windows }
+    // (the same for its name: the program's would be the browser's)
+    let name = if web_app && !first.title.is_empty() { first.title.clone() } else { fallback_name(tasks) };
+    DockApp { key: group.to_string(), name, pinned: false, launch, icon, active: windows.contains(&foreground), windows }
 }
 
 /// The middle island's items: the pinned apps in their given order (each with its windows when it is running), then the running apps
@@ -743,6 +749,27 @@ mod tests {
         let items = merge(&[web, browser], vec![group(vec![tab])], 0);
         assert!(matches!(&items[0], DockItem::App(a) if a.windows.is_empty()));
         assert!(matches!(&items[1], DockItem::App(a) if a.windows == vec![2]));
+    }
+
+    #[test]
+    fn an_unpinned_web_app_shows_its_own_icon_not_the_browsers() {
+        const BRAVE: &str = r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe";
+        const ID: &str = "Brave._crx_hpocdbnnjoejbmnbghaapnimej";
+        let mut window = task(1, BRAVE, Some(ID));
+        let (k, t) = group(vec![window.clone()]);
+        let app = running_app_with(&k, &t, 0, |_| true);
+        assert_eq!(app.icon, IconSource::Packaged(ID.into()), "the shell's entry for the site");
+        assert_eq!(app.launch, Some(Launch::Packaged(ID.into())), "a click on its pin starts the site, not the browser");
+        assert_eq!(app.name, "w1", "the window's title, not the browser's name");
+        assert!(app.icon_chain().contains(&IconSource::Window(1)), "a site with no Start menu entry still has its window's icon");
+        // a window that says how to start it again keeps that
+        window.relaunch = Some(Relaunch { program: PathBuf::from(BRAVE), args: "--app-id=x".into(), name: Some("DEV".into()), icon: None });
+        let (k, t) = group(vec![window]);
+        let app = running_app_with(&k, &t, 0, |_| true);
+        assert_eq!(app.launch, Some(Launch::Exe { path: PathBuf::from(BRAVE), args: "--app-id=x".into() }));
+        // the browser's own window is as it was
+        let (k, t) = group(vec![task(2, BRAVE, Some("Brave"))]);
+        assert_eq!(running_app_with(&k, &t, 0, |_| true).icon, IconSource::File(PathBuf::from(BRAVE)));
     }
 
     #[test]
