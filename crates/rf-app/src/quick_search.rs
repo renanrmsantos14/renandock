@@ -36,8 +36,13 @@ const ROW_H: f32 = 46.;
 const FILE_NAME_MATCH: i32 = 60;
 /// A run command's rank: under an app whose own name is exactly the query (1000), above every other app.
 const RUN_COMMAND: i32 = 990;
-/// Results per kind.
-const MAX_APPS: usize = 4;
+/// Results per kind (the lists scroll: "power" matches seven apps, "windows" twelve, and four left out the one wanted).
+const MAX_APPS: usize = 8;
+/// What a program's file (`.exe`, a shortcut) is worth over a folder or document of the same name: "renandrop" is the portable
+/// program, not the seven source folders named like it.
+const PROGRAM_LIFT: i32 = 120;
+/// What a path inside a source tree, a worktree or a build output costs: copies of a project's folders, rarely what is searched for.
+const NOISE_PATH: i32 = 150;
 const MAX_FILES: usize = 7;
 const MAX_BOOKMARKS: usize = 3;
 /// An app list older than this is refreshed (in the background) when the window opens.
@@ -893,9 +898,9 @@ pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
         }
         let s = if glob { Some(500) } else { score(&file_name(&p), &q) };
         if let Some(s) = s {
-            // a shallower path is likelier what is meant
+            // a shallower path is likelier what is meant; a program over a folder of its name; a source tree's copies last
             let depth = p.components().count() as i32;
-            hits.push((s - depth * 4, p));
+            hits.push((s - depth * 4 + name_lift(&file_name(&p)) - path_cost(&p), p));
         }
     };
     for (root, state, _, _) in status {
@@ -909,7 +914,7 @@ pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
         }
         // the best names first, whatever their place in the index (a common fragment matches
         // tens of thousands of files)
-        let rank = |name: &str| if glob { Some(500) } else { score(name, &q) };
+        let rank = |name: &str| if glob { Some(500) } else { score(name, &q).map(|s| s + name_lift(name)) };
         if let Some(found) = rf_win::indexer::search_ranked(query.trim(), &root, false, 60, &rank) {
             for (_, p) in found {
                 add(p, &mut hits);
@@ -941,6 +946,23 @@ pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
         }
     }
     FilesFound { items: f, index_building, index_off }
+}
+
+/// [`PROGRAM_LIFT`] for a program's file name (`.exe`, `.lnk`, `.appref-ms`), else nothing.
+fn name_lift(name: &str) -> i32 {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    if matches!(ext.as_str(), "exe" | "lnk" | "appref-ms") { PROGRAM_LIFT } else { 0 }
+}
+
+/// [`NOISE_PATH`] when a folder above the item is a source tree, a worktree, a package store or a build output.
+fn path_cost(p: &std::path::Path) -> i32 {
+    const NOISE: [&str; 11] = ["src", "worktrees", ".claude", ".t3", ".git", "node_modules", "target", "obj", "build", "dist", ".gradle"];
+    let parent = p.parent().unwrap_or(p);
+    let noisy = parent.components().any(|c| {
+        let n = c.as_os_str().to_string_lossy().to_ascii_lowercase();
+        NOISE.contains(&n.as_str())
+    });
+    if noisy { NOISE_PATH } else { 0 }
 }
 
 /// What was opened before (for the candidates it adds) and what use lifts an item by for this query: how often it is opened
@@ -1493,6 +1515,26 @@ mod tests {
         assert!(score("Microsoft Teams", "teams microsoft").is_some());
         assert_eq!(score("Visual Studio Code", "visual java"), None);
         assert!(score("Visual Code Helper", "visual code").unwrap() > words);
+    }
+
+    #[test]
+    fn a_program_beats_source_folders_named_like_it() {
+        use super::{PROGRAM_LIFT, file_name, name_lift, path_cost};
+        use std::path::Path;
+        let q = fold("renandrop");
+        let rank = |p: &str| {
+            let p = Path::new(p);
+            let name = file_name(p);
+            score(&name, &q).unwrap() - p.components().count() as i32 * 4 + name_lift(&name) - path_cost(p)
+        };
+        let exe = rank(r"C:\Users\x\Downloads\renandrop-windows-x86_64.exe");
+        let kotlin = rank(r"C:\Users\x\Desktop\Projetos\RenanDrop\android\app\src\main\kotlin\dev\renandrop");
+        let worktree = rank(r"C:\Users\x\.t3\worktrees\RenanDrop");
+        assert!(exe > kotlin && exe > worktree, "{exe} {kotlin} {worktree}");
+        // a program inside a build output is still a program, only lower
+        assert_eq!(name_lift("RenanDrop.LNK"), PROGRAM_LIFT);
+        assert_eq!(name_lift("RenanDrop"), 0);
+        assert_eq!(path_cost(Path::new(r"C:\Users\x\Downloads\a.exe")), 0);
     }
 
     #[test]
