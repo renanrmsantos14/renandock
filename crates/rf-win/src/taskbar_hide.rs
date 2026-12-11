@@ -21,7 +21,7 @@
 
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, Once};
@@ -115,7 +115,7 @@ fn wide(s: &str) -> Vec<u16> {
 struct RealWorld {
     cfg: Config,
     host_pid: u32,
-    child: Option<Child>,
+    child: Option<crate::guard_proc::GuardProc>,
     ready: Option<isize>,
     done: Option<isize>,
 }
@@ -273,24 +273,36 @@ impl HideWorld for RealWorld {
         }
         self.ready = Some(made[0]);
         self.done = Some(made[1]);
+        let pid = self.host_pid.to_string();
+        let args: [&std::ffi::OsStr; 8] = [
+            "--beside-guard".as_ref(),
+            pid.as_ref(),
+            "--ready-event".as_ref(),
+            ready_name.as_ref(),
+            "--done-event".as_ref(),
+            done_name.as_ref(),
+            "--state-dir".as_ref(),
+            self.cfg.state_dir.as_os_str(),
+        ];
+        // First under Explorer, out of the host's process tree and job (see `guard_proc`); an elevated host keeps its guard as
+        // its own child, since a guard under Explorer would get Explorer's lower token.
+        if !crate::guard_proc::host_elevated() {
+            match crate::guard_proc::spawn_under_shell(&self.cfg.guard_exe, &args, CREATE_NO_WINDOW) {
+                Ok(p) => {
+                    self.child = Some(p);
+                    return Ok(());
+                }
+                Err(e) => log::info!("taskbar: the guard could not be started under the shell ({e}); it is started as the dock's child"),
+            }
+        }
         let mut cmd = Command::new(&self.cfg.guard_exe);
-        cmd.arg("--beside-guard")
-            .arg(self.host_pid.to_string())
-            .arg("--ready-event")
-            .arg(&ready_name)
-            .arg("--done-event")
-            .arg(&done_name)
-            .arg("--state-dir")
-            .arg(&self.cfg.state_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         let mut last_err = String::new();
         for flags in guard_creation_flag_sets() {
             std::os::windows::process::CommandExt::creation_flags(&mut cmd, flags);
             match cmd.spawn() {
                 Ok(c) => {
-                    self.child = Some(c);
+                    self.child = Some(c.into());
                     return Ok(());
                 }
                 Err(e) => last_err = e.to_string(),
@@ -310,7 +322,7 @@ impl HideWorld for RealWorld {
                 return true;
             }
             // A guard that ended on its way (the events could not be opened, the host was not found) will never confirm.
-            if self.child.as_mut().is_none_or(|c| !matches!(c.try_wait(), Ok(None))) {
+            if self.child.as_ref().is_none_or(|c| !c.running()) {
                 return false;
             }
             if started.elapsed() >= Duration::from_millis(wait_ms) {
@@ -320,7 +332,7 @@ impl HideWorld for RealWorld {
     }
 
     fn guard_alive(&mut self) -> bool {
-        self.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+        self.child.as_ref().is_some_and(|c| c.running())
     }
 
     fn tell_guard_done(&mut self) {
@@ -331,14 +343,13 @@ impl HideWorld for RealWorld {
             }
         }
         self.close_events();
-        // Not killed: it exits by itself. The Child is dropped; the process is not ended by that.
+        // Not killed: it exits by itself. The handle is dropped; the process is not ended by that.
         self.child = None;
     }
 
     fn kill_guard(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
+        if let Some(c) = self.child.take() {
+            c.kill();
         }
         self.close_events();
     }
