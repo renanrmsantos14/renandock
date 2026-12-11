@@ -585,19 +585,21 @@ pub(crate) fn remember_pick(query: &str, target: &Target) {
 // ---------------------------------------------------------------------------------------------
 // Matching and ranking (pure)
 
-/// Lower case without Turkish / accented letters' marks: "Şarkı" and "sarki" match.
+/// Lower case without accents' marks (Turkish and Portuguese alike): "Şarkı" and "sarki", "Configurações" and "configuracoes"
+/// match. Combining marks (a name written decomposed) are dropped too.
 pub fn fold(s: &str) -> String {
     s.chars()
         .flat_map(char::to_lowercase)
-        .filter(|c| *c != '\u{307}')
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
         .map(|c| match c {
             'ş' => 's',
             'ğ' => 'g',
-            'ü' | 'û' => 'u',
-            'ö' => 'o',
+            'ü' | 'û' | 'ú' | 'ù' => 'u',
+            'ö' | 'ó' | 'ò' | 'ô' | 'õ' => 'o',
             'ç' => 'c',
-            'ı' | 'î' => 'i',
-            'â' | 'á' | 'à' | 'ä' => 'a',
+            'ñ' => 'n',
+            'ı' | 'î' | 'í' | 'ì' | 'ï' => 'i',
+            'â' | 'á' | 'à' | 'ä' | 'ã' => 'a',
             'é' | 'è' | 'ê' | 'ë' => 'e',
             c => c,
         })
@@ -635,6 +637,17 @@ pub(crate) fn score_folded(n: &str, q: &str, initials: bool) -> Option<i32> {
     }
     if let Some(i) = n.find(q) {
         return Some(400 - (i as i32).min(100) + short / 2);
+    }
+    // several words ("visual code", "relatorio maio"): each is in the name, in any order, as Windows' own search has it; under every
+    // match of the whole text
+    if q.contains(char::is_whitespace) {
+        let words: Vec<&str> = q.split_whitespace().collect();
+        if words.len() > 1 {
+            let each: Option<Vec<i32>> = words.iter().map(|w| score_folded(n, w, false)).collect();
+            if let Some(each) = each {
+                return Some(each.iter().sum::<i32>() / each.len() as i32 - 250);
+            }
+        }
     }
     if !initials {
         return None;
@@ -1469,6 +1482,17 @@ mod tests {
         assert!(whole > start && start > word && word > inside && inside > initials, "{whole} {start} {word} {inside} {initials}");
         assert_eq!(score("Notepad", "xyz"), None);
         assert!(score("Şarkı listesi", "sarki").is_some());
+        // Portuguese accents: the app is found typed without them
+        assert_eq!(fold("Configurações"), "configuracoes");
+        assert!(score("Câmera", &fold("camera")).is_some());
+        assert!(score("Relógio", &fold("relogio")).is_some());
+        assert!(score("Músicas", &fold("musica")).is_some());
+        assert!(score("Vídeos", &fold("vídeo")).is_some());
+        // several words: each anywhere, in any order, under a match of the whole text
+        let words = score("Visual Studio Code", "visual code").unwrap();
+        assert!(score("Microsoft Teams", "teams microsoft").is_some());
+        assert_eq!(score("Visual Studio Code", "visual java"), None);
+        assert!(score("Visual Code Helper", "visual code").unwrap() > words);
     }
 
     #[test]

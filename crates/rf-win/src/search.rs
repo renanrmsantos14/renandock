@@ -57,18 +57,22 @@ pub struct SearchStats {
 /// the dot), so "IŞIK", "ışık" and "Işık" find each other, as Windows' own comparison does.
 /// The other Turkish letters count as their plain ones too (ş = s, ğ = g, ü = u, ö = o, ç = c,
 /// and the circumflexed â î û): "sarki" finds "Şarkı", as people type on a keyboard without them.
+/// Portuguese accents too (ã õ á é í ó ú ê ô à): "relatorio" finds "Relatório". Combining marks (a name
+/// written decomposed) are dropped.
 fn fold(s: &str) -> Vec<char> {
     s.to_lowercase()
         .chars()
-        .filter(|&c| c != '\u{307}')
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
         .map(|c| match c {
-            'ı' | 'î' => 'i',
+            'ı' | 'î' | 'í' | 'ì' | 'ï' => 'i',
             'ş' => 's',
             'ğ' => 'g',
-            'ü' | 'û' => 'u',
-            'ö' => 'o',
+            'ü' | 'û' | 'ú' | 'ù' => 'u',
+            'ö' | 'ó' | 'ò' | 'ô' | 'õ' => 'o',
             'ç' => 'c',
-            'â' => 'a',
+            'ñ' => 'n',
+            'â' | 'á' | 'à' | 'ä' | 'ã' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
             c => c,
         })
         .collect()
@@ -77,6 +81,8 @@ fn fold(s: &str) -> Vec<char> {
 pub(crate) enum Matcher {
     All,
     Substr(Vec<char>),
+    /// Several words ("relatorio maio"): each is in the name, in any order and anywhere, as Windows' own search has it.
+    Words(Vec<Vec<char>>),
     Glob(Vec<char>),
     /// `ext:pdf` words in the text: the extension is one of those, and the name matches what the other words ask.
     Ext(Box<Matcher>, rf_core::namefilter::NameFilter),
@@ -93,6 +99,8 @@ impl Matcher {
             Matcher::All
         } else if p.iter().any(|&c| c == '*' || c == '?') {
             Matcher::Glob(p)
+        } else if p.iter().any(|c| c.is_whitespace()) {
+            Matcher::Words(p.split(|c| c.is_whitespace()).filter(|w| !w.is_empty()).map(<[char]>::to_vec).collect())
         } else {
             Matcher::Substr(p)
         }
@@ -104,6 +112,10 @@ impl Matcher {
             Matcher::Substr(p) => {
                 let n = fold(name);
                 n.len() >= p.len() && n.windows(p.len()).any(|w| w == p.as_slice())
+            }
+            Matcher::Words(ws) => {
+                let n = fold(name);
+                ws.iter().all(|p| n.len() >= p.len() && n.windows(p.len()).any(|w| w == p.as_slice()))
             }
             Matcher::Glob(p) => glob_match(p, &fold(name)),
             Matcher::Ext(m, f) => f.ext_ok(name) && m.is_match(name),
@@ -372,6 +384,14 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         // typed without the Turkish letters, and the other way round
         assert!(Matcher::new("sarki").is_match("Şarkı listesi.mp3"));
+        // Portuguese accents, typed without them; and a name written decomposed (e + U+0301)
+        assert!(Matcher::new("relatorio").is_match("Relatório Mensal.xlsx"));
+        assert!(Matcher::new("configuracoes").is_match("Configurações"));
+        assert!(Matcher::new("video").is_match("Vide\u{301}o.mp4"));
+        // several words: each anywhere, in any order
+        assert!(Matcher::new("relatorio maio").is_match("Relatório de Maio.xlsx"));
+        assert!(Matcher::new("maio relatorio").is_match("Relatório de Maio.xlsx"));
+        assert!(!Matcher::new("relatorio junho").is_match("Relatório de Maio.xlsx"));
         assert!(Matcher::new("ÖĞRENCİ").is_match("ogrenci.xlsx"));
         assert!(Matcher::new("*cocuk*").is_match("Çocuk.jpg"));
         assert!(!Matcher::new("sarki").is_match("saray.txt"));
