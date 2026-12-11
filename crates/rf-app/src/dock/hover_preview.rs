@@ -56,6 +56,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(100);
 #[derive(Clone)]
 pub struct IconInfo {
     pub app: DockApp,
+    /// The monitor of the dock the icon is on.
+    pub mon: host::MonId,
     /// The app's picture for the big icon of a window with no live picture (48 px), if the island has it by now.
     pub icon: Option<Arc<RenderImage>>,
     /// The same for the title row's small icon (16 px): a picture kept near that size, not the big one reduced.
@@ -138,6 +140,15 @@ pub fn icon_hover(info: Option<IconInfo>, cx: &mut App) {
         None => Input::Icon(None),
     };
     feed(input, cx);
+}
+
+/// The pointer is on no icon of the dock on `mon`. Ignored when the last icon was another dock's: icons that move under the place the
+/// pointer left on this dock say nothing about the dock it is on now.
+pub fn icon_left(mon: host::MonId, cx: &mut App) {
+    if cx.try_global::<PreviewHost>().and_then(|h| h.info.as_ref()).is_some_and(|i| i.mon != mon) {
+        return;
+    }
+    icon_hover(None, cx);
 }
 
 /// A button was pressed on an icon.
@@ -408,6 +419,7 @@ fn look_once(generation: u64, cx: &mut App) -> bool {
     // the preview, or from an icon up out of the dock's window, is never reported by the toolkit's hover events. Read it here; the
     // machine ignores a repeat of what it already knows.
     if let (Some(cursor), Some((scale, _, glass))) = (geo::cursor(), popup_win::anchor_basis(cx))
+        && !host::middle_takes_pointer(host::active(cx), cursor, cx)
         && { let edge = host::dock_edge(cx); let axes = |r| rf_win::dock::layout::edge_axes(r, edge); let pointer = if host::vertical(cx) { (cursor.1, cursor.0) } else { cursor }; preview::pointer_away(pointer, axes(rect), axes(glass), scale, host::size_on(host::active(cx), cx)) }
     {
         feed(Input::Icon(None), cx);

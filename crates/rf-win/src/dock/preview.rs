@@ -250,6 +250,15 @@ pub fn pointer_away(cursor: (i32, i32), preview: Rect, glass: Rect, scale: f32, 
     !preview.contains(cursor.0, cursor.1) && !dock.contains(cursor.0, cursor.1)
 }
 
+/// Whether an icon's "the pointer came onto me" can be true: the real pointer (`cursor`; `None` when Windows would not say, which is
+/// trusted) is on the dock's glass or the icons grown over it. The toolkit judges hover from the last position it was TOLD, and a pointer
+/// that left up out of the dock's window is not told: that old position stays over an icon, and every change of the dock's layout (the
+/// thin dock growing for the preview, shrinking after it) makes the icon pass under it and "enter" again. Believed, that opened the
+/// preview again, which grew the dock, and so on for ever with the pointer on another monitor.
+pub fn enter_is_real(cursor: Option<(i32, i32)>, glass: Rect, scale: f32, dock: f32) -> bool {
+    cursor.is_none_or(|c| !pointer_away(c, Rect::default(), glass, scale, dock))
+}
+
 // ---------------------------------------------------------------- the preview's cards
 //
 // ONE PLACE GIVES EVERY RECTANGLE. [`layout`] works out the grid and the heights from the windows' shapes, and [`Layout::card`] gives, for
@@ -736,6 +745,20 @@ mod tests {
         // the growth is scaled with the monitor: 8 px at 100 % is 12 px at 150 %
         assert!(!pointer_away((1200, 1123), preview, glass, 1.5, 1.0));
         assert!(pointer_away((1200, 1123), preview, glass, 1.0, 1.0));
+    }
+
+    #[test]
+    fn an_icon_that_moves_under_the_place_the_pointer_left_is_not_entered() {
+        // the numbers of the live loop: the preview over the icon, the pointer on the monitor above
+        let glass = Rect::new(410, 998, 1464, 1076);
+        assert!(!enter_is_real(Some((155, -927)), glass, 1.0, 1.0));
+        // just above the dock, on the way into the preview, and on a side island
+        assert!(!enter_is_real(Some((1110, 980)), glass, 1.0, 1.0));
+        assert!(!enter_is_real(Some((100, 1040)), glass, 1.0, 1.0));
+        // really on the dock, on an icon grown over its top, and when the pointer cannot be read
+        assert!(enter_is_real(Some((1110, 1040)), glass, 1.0, 1.0));
+        assert!(enter_is_real(Some((1110, 992)), glass, 1.0, 1.0));
+        assert!(enter_is_real(None, glass, 1.0, 1.0));
     }
 
     #[test]
