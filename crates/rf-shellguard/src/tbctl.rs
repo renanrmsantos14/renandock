@@ -62,8 +62,8 @@ pub const FIGHT_MS: u64 = 1_500;
 /// each of our sets - runs them out.
 pub const THROTTLE_BURST: u32 = 8;
 /// The pause between answers once the ones given at once are used up (a real fight): a maximised window lies over the dock for as
-/// long as it lasts, so it is short; a flicker every few seconds is the lesser evil.
-pub const THROTTLE_MAX_MS: u64 = 5_000;
+/// long as it lasts, so it is short. (5 seconds before: 18 such pauses in 90 minutes on the user's notebook.)
+pub const THROTTLE_MAX_MS: u64 = 2_000;
 /// How often Explorer is asked again whether it reserves a strip of its own, once it is known to (a question to another process:
 /// not asked on every tick).
 pub const STRIP_LOOK_MS: u64 = 10_000;
@@ -73,6 +73,11 @@ pub const STRIP_WAIT_MS: u64 = 10_000;
 /// While the primary monitor is left to the dock's own registration ([`Controller::primary_left`]): how long its work area may be
 /// another than the one wanted before the registration is taken not to count with Explorer, and the edge is taken after all.
 pub const LEFT_WAIT_MS: u64 = 8_000;
+/// ... and after how long a wrong one is set right there, with the dock's band kept registered, while Explorer still says that it
+/// reserves no strip. (A moment is left for Explorer's own answer to the dock moving its band.)
+pub const LEFT_HOLD_MS: u64 = 1_000;
+/// After the edge was taken from a left primary: how long until Explorer is asked again whether it can be left after all.
+pub const LEFT_RETRY_MS: u64 = 60_000;
 
 /// What the controller needs from the outside. Every method is cheap to fake; the real ones are in `rf-win`.
 pub trait HideWorld {
@@ -215,8 +220,9 @@ pub struct Controller {
     /// WHY: with the edge taken there, nothing was registered with Explorer, whose own work area was therefore the whole monitor:
     /// every recompute of its own (its taskbar coming out of hiding and going back, a panel of the dock opening) gave it to the
     /// maximised windows, over the dock, until we set the work area again - the fault of 1.0.7 (when the host began to switch the
-    /// taskbar to hide itself) to 1.0.32. Begun only while nothing is taken: a band registered AGAIN after it was given up was not
-    /// counted by Explorer on the user's PC (8 December 2026), so an edge that was taken stays taken.
+    /// taskbar to hide itself) to 1.0.32. A band registered AGAIN after it was given up was not counted by Explorer on the user's PC
+    /// (8 December 2026), so a wrong work area is set with the band kept registered, and the edge is taken only from an Explorer
+    /// that reserves a strip. Never for good: 1.0.36 took it over a passing fault and fought Explorer for hours.
     primary_left: bool,
     next_strip_look_ms: u64,
     /// Explorer has not answered the question since then (`STRIP_WAIT_MS`).
@@ -225,8 +231,6 @@ pub struct Controller {
     strip_known: bool,
     /// While the primary is left: its work area has not been the one wanted since then (`LEFT_WAIT_MS`).
     left_odd_since_ms: Option<u64>,
-    /// Leaving the primary to the dock's registration did not hold with this Explorer: not tried again until it restarts.
-    left_failed: bool,
     /// The "another toolbar reserves room" line was said already.
     foreign_said: bool,
     /// The last restore did not complete: it is tried again on the timer until it does (or the retries run out).
@@ -269,7 +273,6 @@ impl Controller {
             strip_unknown_since_ms: None,
             strip_known: false,
             left_odd_since_ms: None,
-            left_failed: false,
             foreign_said: false,
             restore_pending: false,
             restore_attempts: 0,
@@ -755,15 +758,21 @@ impl Controller {
     }
 
     /// Asks Explorer whether it reserves a strip of its own, and leaves the primary monitor to the dock's own registration when it
-    /// reserves none ([`Controller::primary_left`]). Not asked while the edge is taken there (it stays taken), nor once the primary
-    /// is left: from then on only its work area tells whether that holds (`watch_left`).
+    /// reserves none ([`Controller::primary_left`]), giving a taken edge back for it. Not asked once the primary is left: from then
+    /// on its work area tells whether that holds (`watch_left`).
     fn look_at_strip(&mut self, w: &mut dyn HideWorld, now: u64) {
-        if self.primary_left || self.left_failed || self.dock_edge.is_some() || now < self.next_strip_look_ms {
+        if self.primary_left || matches!(self.edge, Edge::Releasing { .. }) || now < self.next_strip_look_ms {
             return;
         }
         match w.explorer_keeps_no_strip() {
             Some(true) => {
                 self.primary_left = true;
+                if self.dock_edge.take().is_some() {
+                    w.dock_give_back_edge();
+                    self.edge = Edge::Free;
+                    self.held.clear();
+                    self.forget_primary_original(w);
+                }
                 w.log("taskbar: Explorer reserves no strip of its own; the dock keeps its band registered with it and the primary monitor's work area is left to Explorer");
             }
             Some(false) => {}
@@ -779,24 +788,33 @@ impl Controller {
         self.next_strip_look_ms = now + STRIP_LOOK_MS;
     }
 
-    /// While the primary monitor is left to the dock's registration its work area is only watched. One that is not the wanted one
-    /// for `LEFT_WAIT_MS` (the registration was refused or does not count with Explorer, or the user turned the taskbar's hiding
-    /// off) ends the leaving: the edge is taken at this very look, as it always was before, and stays taken.
+    /// While the primary monitor is left to the dock's registration its work area is watched. One that is not the wanted one is set
+    /// after `LEFT_HOLD_MS` (at once when it was set before) while Explorer says that it reserves no strip: what is set is what
+    /// Explorer computes itself once it counts the dock's band, so nothing is fought over from then on. Otherwise (the user turned
+    /// the taskbar's hiding off) `LEFT_WAIT_MS` of it ends the leaving: the edge is taken at this very look.
     fn watch_left(&mut self, w: &mut dyn HideWorld, now: u64) {
         if !self.primary_left {
             return;
         }
-        let odd = self.plan_all(&w.monitors()).primary().is_some_and(|m| m.verdict == Verdict::Set);
-        if !odd {
+        let plan = self.plan_all(&w.monitors());
+        let Some(primary) = plan.primary().filter(|m| m.verdict == Verdict::Set).map(|m| m.id.clone()) else {
             self.left_odd_since_ms = None;
             return;
+        };
+        let odd_ms = now.saturating_sub(*self.left_odd_since_ms.get_or_insert(now));
+        let set_before = self.held.iter().any(|(id, _)| *id == primary);
+        if self.band_known && (set_before || odd_ms >= LEFT_HOLD_MS) && w.explorer_keeps_no_strip() == Some(true) {
+            if !set_before {
+                w.warn("taskbar: the primary monitor's work area is not the one the dock's registration asks for; it is set, and the registration stays");
+            }
+            self.apply_changes(w, now, &plan, Some(&primary));
+            return;
         }
-        let since = *self.left_odd_since_ms.get_or_insert(now);
-        if now.saturating_sub(since) < LEFT_WAIT_MS {
+        if odd_ms < LEFT_WAIT_MS {
             return;
         }
         self.primary_left = false;
-        self.left_failed = true;
+        self.next_strip_look_ms = now + LEFT_RETRY_MS;
         self.left_odd_since_ms = None;
         if self.edge == Edge::Ours {
             // (only the other monitors were set: what is held of them stays)
@@ -812,7 +830,6 @@ impl Controller {
         self.strip_unknown_since_ms = None;
         self.strip_known = false;
         self.left_odd_since_ms = None;
-        self.left_failed = false;
     }
 
     /// The dock was told to let go: when it has - and the work area shows that Explorer took the removal - the work areas are set; when
@@ -892,11 +909,17 @@ impl Controller {
     /// Writes the user's own work area of every monitor that is or is about to be ours into the state file (with `pending_restore`),
     /// keeping what an earlier record holds. `false`: the file could not be written, and nothing may be changed. Nothing is written
     /// when the file already says it (a settled edge is quiet).
+    ///
+    /// A left primary is not written down: what is set there is what Explorer computes itself with the dock's band registered.
     fn write_down_originals(&mut self, w: &mut dyn HideWorld, plan: &tbwork::EdgePlan) -> bool {
+        let mut wanted = plan.originals();
+        if self.primary_left && let Some(primary) = plan.primary() {
+            wanted.retain(|c| c.id != primary.id);
+        }
         let mut st = w.load_state();
         let have = st.original_work_areas();
-        let originals = tbmodel::originals_to_save(&have, &plan.originals());
-        if originals == have && st.pending_restore() {
+        let originals = tbmodel::originals_to_save(&have, &wanted);
+        if originals == have && (st.pending_restore() || originals.is_empty()) {
             return true;
         }
         st.set_original_work_areas(&originals);
@@ -907,6 +930,19 @@ impl Controller {
                 w.warn(&format!("taskbar: the state file could not be written; the work area is left alone: {e}"));
                 false
             }
+        }
+    }
+
+    /// The primary is left again: putting the rectangle written down for it back later would lay the maximised windows over the dock,
+    /// whose band stays registered.
+    fn forget_primary_original(&self, w: &mut dyn HideWorld) {
+        let Some(primary) = w.monitors().into_iter().find(|m| m.primary) else { return };
+        let mut st = w.load_state();
+        let mut originals = st.original_work_areas();
+        originals.retain(|o| o.monitor != primary.id);
+        st.set_original_work_areas(&originals);
+        if let Err(e) = w.save_state(&st) {
+            w.warn(&format!("taskbar: the record of the primary monitor's work area could not be removed: {e}"));
         }
     }
 
