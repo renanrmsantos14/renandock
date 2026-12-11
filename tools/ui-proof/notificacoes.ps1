@@ -350,6 +350,8 @@ dock_own_notifications = true
 dock_own_popups = true
 notif_hotkey = "ctrl-alt-n"
 "@ | Set-Content -Encoding UTF8 "$env:RENANDOCK_CONFIG_DIR\settings.toml"
+# (o bloco seguinte abre URIs renandock-prova:; o dock só abre esquemas fixos ou do pacote do app, mais este, lido na partida)
+$env:RENANDOCK_PROOF_SCHEME = 'renandock-prova'
 $d = Dock; Wait-Up $d 12
 [W]::SetCursorPos(5, 5) | Out-Null
 $base = Windows $d
@@ -433,6 +435,7 @@ if ($r) {
 } else { "botao abriu: False (nenhum cartão apareceu)" }
 [W]::SetCursorPos(5, 5) | Out-Null
 Remove-Item -Recurse -Force $proto -ErrorAction SilentlyContinue
+Remove-Item Env:RENANDOCK_PROOF_SCHEME -ErrorAction SilentlyContinue
 Remove-Item -Force $vbs, $marca -ErrorAction SilentlyContinue
 
 # estilo de pop-up aplicado fora do update: sem RefCell already borrowed ao criar o cartão

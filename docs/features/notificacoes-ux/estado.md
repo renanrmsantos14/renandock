@@ -2,12 +2,12 @@
 
 - Nível: 2 (pedido amplo, várias superfícies: pop-up, sino, leitor; não cabe numa sessão)
 - Etapa: 5 de 7 Construir
-- Próximo passo: merge do PR #30 (ok do Renan); depois PR 4 (tarefa 6) · com o Renan (ok do merge)
-- Branch e PR: PR #27 (tarefas 1–2) e PR #28 (tarefas 3–4) mesclados em 05/12/2026 · branch `t3/ux-notificacoes-pr3`, PR #30 (tarefas 5 e 7)
+- Próximo passo: prova com Teams e Outlook no notebook (ativador COM e vir para frente), depois merge do PR #32 · a prova no notebook é com o Renan
+- Branch e PR: PR #27 (tarefas 1–2) e PR #28 (tarefas 3–4) mesclados em 05/12/2026 · PR #30 (tarefas 5 e 7) mesclado em 05/12/2026, com a lacuna "abrir pela tecla" aceita pelo Renan (card) · PR #31 (tarefa 6) mesclado pelo Renan em 06/12/2026, antes da revisão Opus · PR #32 (rascunho, branch `t3/ux-notificacoes-pr5`): CI verde em `badeb9d8` (run 47682981797: `protocolo abriu: True`, `botao abriu: True`)
 - Protótipo: A (ícones no canto no hover; conversa recolhida mostra só a mais nova + contador). Arquivos em `prototipos/`; B e C descartados
 - Go: 05/12/2026 17:20 por Renan (card; os 4 PRs, tarefas 1–7)
 - PROD: não se aplica (app desktop; release automático no merge da `main`)
-- Atualizado: 05/12/2026
+- Atualizado: 06/12/2026
 
 Continua `docs/features/notificacoes-proprias/` (rodadas 1 e 2, na `main` até a 1.0.26).
 
@@ -59,7 +59,7 @@ Não verificado:
 | 3 | Cartão A: ícones no canto no hover sem mudar altura; menu ⋯ com Silenciar 1 h, Só sino, Ignorar, Dispensar todas; X esconde o grupo | 2 | 5, 8, 9 | prints no `ui-proof` (sem hover, hover, menu) + settings conferidos após cada item | 5 | passou (run 47569853366: `canto-sem-hover`, `canto-hover`, `menu-acoes`, `silenciado-sem-cartao`, `agrupado-hover`; revisão: clique no vão da faixa e do menu não abre mais o app, sem print próprio) |
 | 4 | Ações rápidas: Copiar (código de 4–8 dígitos), Adiar 1 h com linha "adiada até" no sino, silenciamento temporário que expira | 3 | 6, 7, 8 | testes puros (código, expiração com relógio falso) + `ui-proof`: área de transferência lida depois do clique; adiar com prazo curto por env de teste | 4/5 | passou (runs 47569853366 e 47571178067: `clipboard: 482913`, `copiado`, `adiar-antes`, `adiado-sumiu`, `adiado-voltou` com adiamento de 8 s, `sino-adiada` com "adiada até 9:32 PM") |
 | 5 | Conteúdo rico no cartão: miniatura de imagem local e barra de progresso | 1, 2 | 10 | prints no `ui-proof` com toast de imagem e de progresso atualizado | 5 | passou (run 47591610863, `fa3a0007`: `imagem-miniatura` com a checagem em background, `progresso-30`, `progresso-80`) |
-| 6 | Abrir na conversa e botões do app: protocolo primeiro; depois ativador COM de app desktop; pacote e resposta só se provados; queda segura | 1, 3 | 11, 12 | runner: toast de protocolo abre a URI. Apps reais (WhatsApp, Teams, Outlook) só no notebook `Betinhos-Renan`, com você | 5 | |
+| 6 | Abrir na conversa e botões do app: protocolo primeiro; depois ativador COM de app desktop; pacote e resposta só se provados; queda segura | 1, 3 | 11, 12 | runner: toast de protocolo abre a URI. Apps reais (WhatsApp, Teams, Outlook) só no notebook `Betinhos-Renan`, com você | 5 | parcial (run 47678422372, `83ac4e9a`: `protocolo abriu: True`, `botao abriu: True`, prints `abrir-protocolo` e `botoes-expandido`; ativador COM e apps reais: não provado) |
 | 7 | Atalho global para abrir/dispensar a mais recente; opção em Configurações > Notificações; textos pt-BR/en | 3 | 13 | teste do modelo + `ui-proof` enviando a tecla | 5 | parcial (run 47591610863: `atalho-cartao`, `atalho-dispensou`, log `atalho dispensou: True`; campo em `07-configuracoes-notifications-fim`, mostrado desativado; abrir pela tecla e gravar um atalho pelo campo: não provado) |
 
 Entrega em PRs empilhados: PR 1 = tarefas 1–2; PR 2 = 3–4; PR 3 = 5 e 7; PR 4 = 6 (a de maior risco, por último). Modelo: Sonnet nas tarefas; Opus na 1 (banco de outro programa, privacidade) e na 6 (ativação COM).
@@ -78,6 +78,12 @@ Ponto mais fraco: tarefa 6 depende de cada app e o banco não é documentado. Al
 - Aceito, sem mudar: atualização de progresso recomeça o tempo do cartão (fica na tela enquanto o app atualiza); symlink em disco fixo que aponta para a rede ainda é seguido, mas fora da thread da UI; conflito de atalho que só aparece no dock vai só para o log.
 - Simplificação do PR #30 (Sonnet, 05/12/2026 22:18): só `keys_if` em `notif_hotkey.rs`. Suspeita não verificada: a miniatura pode piscar quando o mesmo cartão é atualizado (a checagem recomeça a cada `rev`).
 - Visto no print das Configurações, fora desta feature: o título "Sabitlenenler" na barra lateral aparece sem tradução.
+- Diagnóstico somente leitura no notebook (06/12/2026, build 26300): Teams (`MSTeams_8wekyb3d8bbwe!MSTeams`) e Outlook novo declaram `ToastActivatorCLSID` no `AppxManifest.xml` e não têm chave em `AppUserModelId`; Spotify e Outlook clássico têm `CustomActivator` no registro. WhatsApp, Telegram, Slack e Discord não estão instalados como app no notebook.
+- Revisão Opus da tarefa 6 (06/12/2026 14:35, feita depois do merge do #31), a corrigir no PR 5: lista de bloqueio de URI deixava passar `search:`, esquemas do Office e outros (vira lista de permissão); app ativado não vinha para frente (`CoAllowSetForegroundWindow`); ausência de ativador ficava no cache para sempre; buscas repetidas; índice de botão instável; clique duplo; threads sem limite; botão de fundo que falha abria o app. Até o PR 5 entrar, a `main` tem a lista de bloqueio.
+- Não verificável: `Activate` que devolve sucesso e o app ignora; fica como "aberto", sem queda.
+- Regra nova do Renan (06/12/2026): nenhuma janela de terminal visível; o app não cria processo para abrir notificação e o roteiro usa `wscript`.
+- PR #32, 06/12/2026 15:10: a prova de UI do `70fe6843` deu `botao abriu: False`. Causa: `find_info` pegava a trava do estado duas vezes quando o app já era conhecido (vinha das correções da revisão) e nunca voltava. Corrigido em `badeb9d8`, com teste (`find` duas vezes no mesmo app).
+- Item 9 da revisão (`buttons_of` a cada desenho) ficou de fora do PR #32.
 
 ## Retro
 -
