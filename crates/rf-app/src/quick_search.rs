@@ -36,8 +36,13 @@ const ROW_H: f32 = 46.;
 const FILE_NAME_MATCH: i32 = 60;
 /// A run command's rank: under an app whose own name is exactly the query (1000), above every other app.
 const RUN_COMMAND: i32 = 990;
-/// Results per kind.
-const MAX_APPS: usize = 4;
+/// Results per kind (the lists scroll: "power" matches seven apps, "windows" twelve, and four left out the one wanted).
+const MAX_APPS: usize = 8;
+/// What a program's file (`.exe`, a shortcut) is worth over a folder or document of the same name: "renandrop" is the portable
+/// program, not the seven source folders named like it.
+const PROGRAM_LIFT: i32 = 120;
+/// What a path inside a source tree, a worktree or a build output costs: copies of a project's folders, rarely what is searched for.
+const NOISE_PATH: i32 = 150;
 const MAX_FILES: usize = 7;
 const MAX_BOOKMARKS: usize = 3;
 /// An app list older than this is refreshed (in the background) when the window opens.
@@ -585,19 +590,21 @@ pub(crate) fn remember_pick(query: &str, target: &Target) {
 // ---------------------------------------------------------------------------------------------
 // Matching and ranking (pure)
 
-/// Lower case without Turkish / accented letters' marks: "Şarkı" and "sarki" match.
+/// Lower case without accents' marks (Turkish and Portuguese alike): "Şarkı" and "sarki", "Configurações" and "configuracoes"
+/// match. Combining marks (a name written decomposed) are dropped too.
 pub fn fold(s: &str) -> String {
     s.chars()
         .flat_map(char::to_lowercase)
-        .filter(|c| *c != '\u{307}')
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
         .map(|c| match c {
             'ş' => 's',
             'ğ' => 'g',
-            'ü' | 'û' => 'u',
-            'ö' => 'o',
+            'ü' | 'û' | 'ú' | 'ù' => 'u',
+            'ö' | 'ó' | 'ò' | 'ô' | 'õ' => 'o',
             'ç' => 'c',
-            'ı' | 'î' => 'i',
-            'â' | 'á' | 'à' | 'ä' => 'a',
+            'ñ' => 'n',
+            'ı' | 'î' | 'í' | 'ì' | 'ï' => 'i',
+            'â' | 'á' | 'à' | 'ä' | 'ã' => 'a',
             'é' | 'è' | 'ê' | 'ë' => 'e',
             c => c,
         })
@@ -635,6 +642,17 @@ pub(crate) fn score_folded(n: &str, q: &str, initials: bool) -> Option<i32> {
     }
     if let Some(i) = n.find(q) {
         return Some(400 - (i as i32).min(100) + short / 2);
+    }
+    // several words ("visual code", "relatorio maio"): each is in the name, in any order, as Windows' own search has it; under every
+    // match of the whole text
+    if q.contains(char::is_whitespace) {
+        let words: Vec<&str> = q.split_whitespace().collect();
+        if words.len() > 1 {
+            let each: Option<Vec<i32>> = words.iter().map(|w| score_folded(n, w, false)).collect();
+            if let Some(each) = each {
+                return Some(each.iter().sum::<i32>() / each.len() as i32 - 250);
+            }
+        }
     }
     if !initials {
         return None;
@@ -880,9 +898,9 @@ pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
         }
         let s = if glob { Some(500) } else { score(&file_name(&p), &q) };
         if let Some(s) = s {
-            // a shallower path is likelier what is meant
+            // a shallower path is likelier what is meant; a program over a folder of its name; a source tree's copies last
             let depth = p.components().count() as i32;
-            hits.push((s - depth * 4, p));
+            hits.push((s - depth * 4 + name_lift(&file_name(&p)) - path_cost(&p), p));
         }
     };
     for (root, state, _, _) in status {
@@ -896,7 +914,7 @@ pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
         }
         // the best names first, whatever their place in the index (a common fragment matches
         // tens of thousands of files)
-        let rank = |name: &str| if glob { Some(500) } else { score(name, &q) };
+        let rank = |name: &str| if glob { Some(500) } else { score(name, &q).map(|s| s + name_lift(name)) };
         if let Some(found) = rf_win::indexer::search_ranked(query.trim(), &root, false, 60, &rank) {
             for (_, p) in found {
                 add(p, &mut hits);
@@ -928,6 +946,23 @@ pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
         }
     }
     FilesFound { items: f, index_building, index_off }
+}
+
+/// [`PROGRAM_LIFT`] for a program's file name (`.exe`, `.lnk`, `.appref-ms`), else nothing.
+fn name_lift(name: &str) -> i32 {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    if matches!(ext.as_str(), "exe" | "lnk" | "appref-ms") { PROGRAM_LIFT } else { 0 }
+}
+
+/// [`NOISE_PATH`] when a folder above the item is a source tree, a worktree, a package store or a build output.
+fn path_cost(p: &std::path::Path) -> i32 {
+    const NOISE: [&str; 11] = ["src", "worktrees", ".claude", ".t3", ".git", "node_modules", "target", "obj", "build", "dist", ".gradle"];
+    let parent = p.parent().unwrap_or(p);
+    let noisy = parent.components().any(|c| {
+        let n = c.as_os_str().to_string_lossy().to_ascii_lowercase();
+        NOISE.contains(&n.as_str())
+    });
+    if noisy { NOISE_PATH } else { 0 }
 }
 
 /// What was opened before (for the candidates it adds) and what use lifts an item by for this query: how often it is opened
@@ -1469,6 +1504,37 @@ mod tests {
         assert!(whole > start && start > word && word > inside && inside > initials, "{whole} {start} {word} {inside} {initials}");
         assert_eq!(score("Notepad", "xyz"), None);
         assert!(score("Şarkı listesi", "sarki").is_some());
+        // Portuguese accents: the app is found typed without them
+        assert_eq!(fold("Configurações"), "configuracoes");
+        assert!(score("Câmera", &fold("camera")).is_some());
+        assert!(score("Relógio", &fold("relogio")).is_some());
+        assert!(score("Músicas", &fold("musica")).is_some());
+        assert!(score("Vídeos", &fold("vídeo")).is_some());
+        // several words: each anywhere, in any order, under a match of the whole text
+        let words = score("Visual Studio Code", "visual code").unwrap();
+        assert!(score("Microsoft Teams", "teams microsoft").is_some());
+        assert_eq!(score("Visual Studio Code", "visual java"), None);
+        assert!(score("Visual Code Helper", "visual code").unwrap() > words);
+    }
+
+    #[test]
+    fn a_program_beats_source_folders_named_like_it() {
+        use super::{PROGRAM_LIFT, file_name, name_lift, path_cost};
+        use std::path::Path;
+        let q = fold("renandrop");
+        let rank = |p: &str| {
+            let p = Path::new(p);
+            let name = file_name(p);
+            score(&name, &q).unwrap() - p.components().count() as i32 * 4 + name_lift(&name) - path_cost(p)
+        };
+        let exe = rank(r"C:\Users\x\Downloads\renandrop-windows-x86_64.exe");
+        let kotlin = rank(r"C:\Users\x\Desktop\Projetos\RenanDrop\android\app\src\main\kotlin\dev\renandrop");
+        let worktree = rank(r"C:\Users\x\.t3\worktrees\RenanDrop");
+        assert!(exe > kotlin && exe > worktree, "{exe} {kotlin} {worktree}");
+        // a program inside a build output is still a program, only lower
+        assert_eq!(name_lift("RenanDrop.LNK"), PROGRAM_LIFT);
+        assert_eq!(name_lift("RenanDrop"), 0);
+        assert_eq!(path_cost(Path::new(r"C:\Users\x\Downloads\a.exe")), 0);
     }
 
     #[test]
