@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use super::model::{DockApp, IconSource, Launch, PinnedApp, looks_packaged};
+use super::model::{DockApp, IconSource, Launch, PinnedApp, is_web_app, looks_packaged};
 
 /// The file's name in the config folder.
 pub const FILE: &str = "dock-pins.json";
@@ -112,7 +112,7 @@ pub fn pin_from_app(app: &DockApp) -> Option<OwnPin> {
     let launch = app.launch.as_ref()?;
     let (launch_rec, exe, aumid) = match launch {
         Launch::Link(path) => (LaunchRec::Link { path: path.clone() }, None, None),
-        Launch::Exe { path, args } => (LaunchRec::Exe { path: path.clone(), args: args.clone() }, Some(path.to_string_lossy().to_lowercase()), looks_packaged(&app.key).then(|| app.key.to_lowercase())),
+        Launch::Exe { path, args } => (LaunchRec::Exe { path: path.clone(), args: args.clone() }, Some(path.to_string_lossy().to_lowercase()), (looks_packaged(&app.key) || is_web_app(&app.key)).then(|| app.key.to_lowercase())),
         Launch::Packaged(id) => (LaunchRec::Packaged { id: id.clone() }, None, Some(id.to_lowercase())),
     };
     // the icon: the app's own; a running window's own icon cannot be kept, so the program's (or the package's) is used
@@ -181,14 +181,20 @@ impl PinFile {
     pub fn find(&self, app: &DockApp) -> Option<usize> {
         let key = app.key.to_lowercase();
         let same = |f: &dyn Fn(&OwnPin) -> bool| self.pins.iter().position(f);
+        // A browser's installed site is run by the browser's program: between it and the browser (or another site) the program says
+        // nothing, only its own id does (as in `pin_matches`). Else the site's menu would unpin the browser.
+        let site = is_web_app(&key);
+        let same_program = |program: &str, theirs: Option<&str>, p: &OwnPin| {
+            !site && !p.aumid.as_deref().is_some_and(is_web_app) && theirs == Some(program)
+        };
         same(&|p| p.aumid.as_deref() == Some(key.as_str()))
-            .or_else(|| same(&|p| p.exe.as_deref() == Some(key.as_str())))
+            .or_else(|| same(&|p| same_program(&key, p.exe.as_deref(), p)))
             .or_else(|| {
                 let theirs = match &app.launch {
                     Some(Launch::Exe { path, .. }) | Some(Launch::Link(path)) => Some(path.to_string_lossy().to_lowercase()),
                     _ => None,
                 }?;
-                same(&|p| p.program().as_deref() == Some(theirs.as_str()))
+                same(&|p| same_program(&theirs, p.program().as_deref(), p))
             })
             .or_else(|| {
                 // The name is the weakest evidence: a different program with the same name (a second build of the same app, a copy)
@@ -631,6 +637,26 @@ mod tests {
         assert_eq!(f.find(&dock_app("chrome", "unknown", None, false)), None, "another program with the same name is not the pinned one");
         assert_eq!(f.find(&dock_app("Unknown", "unknown", None, false)), None);
         assert_eq!(f.find(&dock_app("", "", None, false)), None, "an empty name matches nothing");
+    }
+
+    #[test]
+    fn a_web_app_and_its_browser_are_two_pins() {
+        const BRAVE: &str = r"C:\b\brave.exe";
+        let exe = || Some(Launch::Exe { path: PathBuf::from(BRAVE), args: "--app-id=x".into() });
+        let browser = dock_app("Brave", r"c:\b\brave.exe", Some(Launch::Exe { path: PathBuf::from(BRAVE), args: String::new() }), false);
+        let site = dock_app("DEV", "brave._crx_abc", exe(), false);
+        let other = dock_app("Other", "brave._crx_def", exe(), false);
+        let mut f = PinFile { seeded: true, ..PinFile::default() };
+        assert!(f.pin(&browser));
+        assert_eq!(f.find(&site), None, "the browser's pin is not the site's");
+        assert!(!f.unpin(&site), "and the site's menu does not take it away");
+        assert!(f.pin(&site), "the site can be pinned beside it");
+        assert_eq!(f.find(&site), Some(1));
+        assert_eq!(f.find(&browser), Some(0));
+        assert_eq!(f.find(&other), None, "another site of the same browser");
+        // only the site pinned: the browser is not
+        assert!(f.unpin(&browser));
+        assert_eq!(f.find(&browser), None);
     }
 
     #[test]
