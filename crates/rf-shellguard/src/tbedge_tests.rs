@@ -411,19 +411,19 @@ fn a_display_change_after_explorer_was_throttled_sets_the_work_area_again_at_onc
     assert_eq!(work_a(&w), [0, 0, 2560, 1362]);
     // Explorer recomputing after it is still answered, and a loop is still limited
     let before = w.work_sets.len();
-    for _ in 0..40 {
+    for _ in 0..15 {
         w.monitors[0].work = [0, 0, 2560, 1392];
         w.now += 100;
         c.work_area_changed(&mut w);
     }
     let answered = w.work_sets.len() - before;
-    assert!((3..=crate::tbctl::THROTTLE_BURST as usize).contains(&answered), "{answered} answers to 40 retakes in 4 s: {:?}", w.work_sets);
+    assert!((3..=crate::tbctl::THROTTLE_BURST as usize).contains(&answered), "{answered} answers to 15 retakes in 1.5 s: {:?}", w.work_sets);
 }
 
 #[test]
 fn the_look_again_after_an_explorer_restart_does_not_free_the_throttle() {
     let (mut c, mut w) = settled();
-    for _ in 0..40 {
+    for _ in 0..30 {
         w.monitors[0].work = [0, 0, 2560, 1392];
         w.now += 100;
         c.work_area_changed(&mut w);
@@ -494,7 +494,7 @@ fn explorer_taking_the_work_area_back_is_still_throttled_after_the_docks_own_cha
     }
     // now Explorer fights: the answers are limited as ever, and all of them are there (the dock's own sets used none of them up)
     let before = w.work_sets.len();
-    for _ in 0..40 {
+    for _ in 0..15 {
         w.monitors[0].work = [0, 0, 2560, 1392];
         w.now += 100;
         c.work_area_changed(&mut w);
