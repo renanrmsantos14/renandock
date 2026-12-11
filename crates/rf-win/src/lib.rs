@@ -69,6 +69,7 @@ pub mod portable;
 pub mod neighbours;
 pub mod openrules;
 pub mod ownfolder;
+mod guard_proc;
 pub mod taskbar_autohide;
 pub mod taskbar_hide;
 pub mod taskbar_progress;
