@@ -1166,6 +1166,8 @@ pub fn main() {
             organizer::init(cx);
             // Ferry (off until the user turns it on): only the main process listens
             ferry::init(cx);
+            // Sistema Betinhos notices: only with a saved login (nothing is queried without one)
+            betinhos::ciclo::iniciar();
         }
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):
         // that cut running copies in half and makes background mode impossible. We decide.

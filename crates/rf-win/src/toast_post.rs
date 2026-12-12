@@ -66,6 +66,27 @@ pub fn show(app_id: &str, toast: &Toast, on_activate: impl Fn(String) + Send + S
     Ok(())
 }
 
+/// Registers an AppUserModelID of ours in `HKCU\Software\Classes\AppUserModelId\<app_id>` with the name Windows shows for it
+/// (the notification list, Settings > Notifications): toasts posted under it need no Start menu shortcut. Idempotent. `icon` is
+/// the path of an image file, left out when there is none.
+pub fn register_app_id(app_id: &str, display_name: &str, icon: Option<&str>) -> windows::core::Result<()> {
+    let key = windows_registry::CURRENT_USER.create(format!(r"Software\Classes\AppUserModelId\{app_id}"))?;
+    key.set_string("DisplayName", display_name)?;
+    if let Some(icon) = icon {
+        key.set_string("IconUri", icon)?;
+    }
+    Ok(())
+}
+
+/// Joins the calling thread (a worker of ours that posts toasts) to the multithreaded apartment, so the Activated handlers of its
+/// toasts are delivered without a message loop. Harmless if the thread already has an apartment.
+pub fn join_mta() {
+    // SAFETY: plain COM initialisation of the calling thread.
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
+}
+
 /// Takes a toast away (answered elsewhere, or no longer asked).
 pub fn remove(app_id: &str, tag: &str) {
     if let Some(live) = LIVE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
