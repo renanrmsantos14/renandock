@@ -27,7 +27,7 @@ const LIVE_PER_APP: usize = 50;
 
 /// Adds `item` to `live` (replacing the one with the same tag) and lets go of the oldest of `app_id` beyond `cap`.
 fn keep<T>(live: &mut Vec<(String, String, T)>, app_id: &str, tag: &str, item: T, cap: usize) {
-    live.retain(|(_, t, _)| t != tag);
+    live.retain(|(a, t, _)| !(a == app_id && t == tag));
     live.push((app_id.to_string(), tag.to_string(), item));
     let of_app = live.iter().filter(|(a, _, _)| a == app_id).count();
     let mut extra = of_app.saturating_sub(cap);
@@ -107,7 +107,7 @@ pub fn join_mta() {
 
 /// Takes a toast away (answered elsewhere, or no longer asked).
 pub fn remove(app_id: &str, tag: &str) {
-    LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, t, _)| t != tag);
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(a, t, _)| !(a == app_id && t == tag));
     if let Ok(history) = ToastNotificationManager::History() {
         let _ = history.RemoveGroupedTagWithId(&HSTRING::from(tag), &HSTRING::from(GROUP), &HSTRING::from(app_id));
     }
@@ -171,6 +171,8 @@ mod tests {
         keep(&mut live, "betinhos", "b", (), 2);
         let tags: Vec<&str> = live.iter().map(|(_, t, _)| t.as_str()).collect();
         assert_eq!(tags, ["q1", "c", "b"], "the same tag replaces, and counts once");
+        keep(&mut live, "ferry", "b", (), 2);
+        assert_eq!(live.len(), 4, "the same tag of another app is another toast");
     }
 
     #[test]
