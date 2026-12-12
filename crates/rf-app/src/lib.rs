@@ -10,6 +10,7 @@ pub mod bench;
 mod fast_start;
 mod bench_view;
 mod betinhos;
+mod betinhos_page;
 mod brand;
 mod settings_transfer;
 mod donate;
@@ -1027,6 +1028,7 @@ pub fn main() {
                     "appearance" => settings_view::Page::Appearance,
                     "dock" => settings_view::Page::Dock,
                     "notifications" => settings_view::Page::Notifications,
+                    "betinhos" => settings_view::Page::Betinhos,
                     "filetypes" => settings_view::Page::FileTypes,
                     "hypersearch" => settings_view::Page::Search,
                     "advanced" => settings_view::Page::Advanced,
@@ -1166,8 +1168,8 @@ pub fn main() {
             organizer::init(cx);
             // Ferry (off until the user turns it on): only the main process listens
             ferry::init(cx);
-            // Sistema Betinhos notices: only with a saved login (nothing is queried without one)
-            betinhos::ciclo::iniciar();
+            // Sistema Betinhos notices: the environment chosen in Settings, only with a saved login (nothing is queried without one)
+            betinhos_page::iniciar(cx);
         }
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):
         // that cut running copies in half and makes background mode impossible. We decide.

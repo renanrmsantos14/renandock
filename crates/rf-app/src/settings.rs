@@ -1436,6 +1436,9 @@ pub struct Settings {
     pub hd_downloads: String,
     /// Files from a trusted device are taken without asking, into the folder above (on).
     pub ferry_auto_accept_trusted: bool,
+    // ---- Betinhos (avisos do Sistema Betinhos; Settings -> "Betinhos"; betinhos/ and betinhos_page.rs)
+    /// The Dataverse environment of the notices: "prod" (the default, read only) or "dev" (`betinhos::auth::Ambiente::chave`).
+    pub betinhos_ambiente: String,
 }
 
 /// Settings -> General: closing the window's only tab.
@@ -1766,6 +1769,7 @@ impl Default for Settings {
             ferry_inbox: String::new(),
             hd_downloads: String::new(),
             ferry_auto_accept_trusted: true,
+            betinhos_ambiente: "prod".to_string(),
         }
     }
 }

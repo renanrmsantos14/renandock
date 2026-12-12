@@ -2570,5 +2570,16 @@
  "8cb41898": "Atalho das notificações",
  "544ca4bd": "Abre a notificação mais recente; com Shift, dispensa (só se o atalho não tiver Shift). Backspace limpa.",
  "2bd926bd": "Mostrar os botões da notificação",
- "c9361458": "Ocultar os botões da notificação"
+ "c9361458": "Ocultar os botões da notificação",
+ "cba9fbea": "Ambiente",
+ "240ae288": "PROD é o dado real (só leitura); DEV é para teste.",
+ "78cb47e6": "Entrar",
+ "d9e0d670": "Sair",
+ "7263101d": "Desligado",
+ "a62fc6a7": "Entrando… (conclua no navegador)",
+ "a28ebafc": "Conectado · {ambiente}",
+ "f58e36e0": "Login expirado",
+ "e899c6a9": "Sem rede · tentando de novo",
+ "d4f9ec24": "Erro: {msg}",
+ "2dfe6fcf": "Mostra no sino os avisos do Sistema Betinhos, mesmo com o Sistema fechado."
 }

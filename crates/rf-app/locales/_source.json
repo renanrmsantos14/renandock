@@ -15543,5 +15543,71 @@
   "key": "Bildirimin düğmelerini gizle",
   "tr": "Bildirimin düğmelerini gizle",
   "en": "Hide the notification's buttons"
+ },
+ {
+  "id": "cba9fbea",
+  "key": "Ortam",
+  "tr": "Ortam",
+  "en": "Environment"
+ },
+ {
+  "id": "240ae288",
+  "key": "PROD gerçek veridir (yalnız okunur); DEV deneme içindir.",
+  "tr": "PROD gerçek veridir (yalnız okunur); DEV deneme içindir.",
+  "en": "PROD is the real data (read only); DEV is for testing."
+ },
+ {
+  "id": "78cb47e6",
+  "key": "Giriş yap",
+  "tr": "Giriş yap",
+  "en": "Sign in"
+ },
+ {
+  "id": "d9e0d670",
+  "key": "Çıkış yap",
+  "tr": "Çıkış yap",
+  "en": "Sign out"
+ },
+ {
+  "id": "7263101d",
+  "key": "Devre dışı",
+  "tr": "Devre dışı",
+  "en": "Off"
+ },
+ {
+  "id": "a62fc6a7",
+  "key": "Giriş yapılıyor… (tarayıcıda tamamlayın)",
+  "tr": "Giriş yapılıyor… (tarayıcıda tamamlayın)",
+  "en": "Signing in… (finish in the browser)"
+ },
+ {
+  "id": "a28ebafc",
+  "key": "Bağlı · {ambiente}",
+  "tr": "Bağlı · {ambiente}",
+  "en": "Connected · {ambiente}"
+ },
+ {
+  "id": "f58e36e0",
+  "key": "Oturum süresi doldu",
+  "tr": "Oturum süresi doldu",
+  "en": "Login expired"
+ },
+ {
+  "id": "e899c6a9",
+  "key": "Ağ yok · yeniden denenecek",
+  "tr": "Ağ yok · yeniden denenecek",
+  "en": "No network · trying again"
+ },
+ {
+  "id": "d4f9ec24",
+  "key": "Hata: {msg}",
+  "tr": "Hata: {msg}",
+  "en": "Error: {msg}"
+ },
+ {
+  "id": "2dfe6fcf",
+  "key": "Sistema Betinhos'un uyarılarını, Sistem kapalıyken bile zilde gösterir.",
+  "tr": "Sistema Betinhos'un uyarılarını, Sistem kapalıyken bile zilde gösterir.",
+  "en": "Shows the Sistema Betinhos notices in the bell, even with the Sistema closed."
  }
 ]
