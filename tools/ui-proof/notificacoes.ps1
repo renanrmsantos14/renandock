@@ -496,8 +496,8 @@ $c = Wait-Card $d $base 10
 Start-Sleep -Milliseconds 600
 Shot '11-pequeno-claro'
 
-# Configurações > Dock e > Notificações (outro processo, o app principal)
-foreach ($pg in 'dock', 'notifications') {
+# Configurações > Dock, > Notificações e > Betinhos (outro processo, o app principal; Betinhos sem login: "Devre dışı"/"Desligado" e o botão Entrar)
+foreach ($pg in 'dock', 'notifications', 'betinhos') {
   $s = Start-Process $exe -ArgumentList "--settings=$pg" -NoNewWindow -PassThru -RedirectStandardError "$env:OUT\settings-$pg.log"
   Wait-Up $s 15
   Shot "07-configuracoes-$pg"

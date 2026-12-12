@@ -9,6 +9,8 @@ mod cut_marks;
 pub mod bench;
 mod fast_start;
 mod bench_view;
+mod betinhos;
+mod betinhos_page;
 mod brand;
 mod settings_transfer;
 mod donate;
@@ -1026,6 +1028,7 @@ pub fn main() {
                     "appearance" => settings_view::Page::Appearance,
                     "dock" => settings_view::Page::Dock,
                     "notifications" => settings_view::Page::Notifications,
+                    "betinhos" => settings_view::Page::Betinhos,
                     "filetypes" => settings_view::Page::FileTypes,
                     "hypersearch" => settings_view::Page::Search,
                     "advanced" => settings_view::Page::Advanced,
@@ -1092,6 +1095,8 @@ pub fn main() {
             // a side process: no updates, no DirectLook, no tray, no drive-eject handler, and no "last window closed" saving of
             // the settings (it only ever reads them); it ends when the dock module quits it
             cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+            // the Sistema Betinhos notices go on while the dock is open, with the main process's windows closed or the process gone
+            betinhos::ciclo::candidatar();
             return;
         }
         // the dock, when the setting is on (a separate process, started off the UI thread; it keeps running without us)
@@ -1165,6 +1170,8 @@ pub fn main() {
             organizer::init(cx);
             // Ferry (off until the user turns it on): only the main process listens
             ferry::init(cx);
+            // Sistema Betinhos notices: this process and the dock's both stand; one of them runs the cycle (see `betinhos::ciclo`)
+            betinhos::ciclo::candidatar();
         }
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):
         // that cut running copies in half and makes background mode impossible. We decide.

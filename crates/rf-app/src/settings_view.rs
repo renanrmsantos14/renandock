@@ -29,6 +29,7 @@ pub enum Page {
     Dock,
     Desktop,
     Notifications,
+    Betinhos,
     Layout,
     Files,
     FileTypes,
@@ -44,12 +45,13 @@ pub enum Page {
     About,
 }
 
-const PAGES: [(Page, L, &str); 18] = [
+const PAGES: [(Page, L, &str); 19] = [
     (Page::General, L::Settings, "Genel"),
     (Page::Appearance, L::Palette, "Görünüm"),
     (Page::Dock, L::PanelBottom, "Dock"),
     (Page::Desktop, L::Monitor, "Masaüstü"),
     (Page::Notifications, L::Bell, "Bildirimler"),
+    (Page::Betinhos, L::Cloud, "Betinhos"),
     (Page::Layout, L::LayoutGrid, "Sayfa düzeni"),
     (Page::Files, L::Folder, "Dosyalar ve klasörler"),
     (Page::FileTypes, L::FileType, "Dosya türleri"),
@@ -235,6 +237,7 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
             let waiting = crate::keymap_editor::capturing(cx).as_deref() == Some(crate::dock::notif_hotkey::CAPTURE_ACTION);
             crate::dock_page::notif_page(p, s, Some(waiting))
         }
+        Page::Betinhos => crate::betinhos_page::page(p, s),
         Page::Layout => layout(p, s, cx),
         Page::Files => files(p, s, cx),
         Page::FileTypes => crate::open_rules_page::page(p, s),
@@ -864,6 +867,10 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
     // (Ferry's page on screen shows this PC to everyone while it is: `ferry::page_seen`)
     if query.is_empty() && page == Page::Ferry {
         crate::ferry::page_seen(window.window_handle(), cx);
+    }
+    // (Betinhos' page on screen redraws once a second: the login and the cycle change in the background)
+    if query.is_empty() && page == Page::Betinhos {
+        crate::betinhos_page::seen(window.window_handle(), cx);
     }
     let (title, body): (String, Vec<AnyElement>) = if query.is_empty() {
         (PAGES.iter().find(|x| x.0 == page).map(|x| page_title(x.0, crate::i18n::t(x.2))).unwrap_or_default(), build_page(page, p, &s, cx))

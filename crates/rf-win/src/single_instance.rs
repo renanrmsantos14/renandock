@@ -139,6 +139,23 @@ pub fn wait_until_gone(what: &str) -> bool {
     }
 }
 
+/// Blocks until this thread owns the named mutex `name` (`Local\…`): at once when nobody does, else when the owner lets go or its
+/// process ends (an abandoned mutex is owned too). For a job that must run in one process at a time and pass to another one when that
+/// process ends. Keep the guard on this thread. `None` when the mutex cannot be made.
+pub fn wait_to_own(name: &str) -> Option<Presence> {
+    let w = wide(name);
+    unsafe {
+        let h = CreateMutexW(None, false, PCWSTR(w.as_ptr())).ok()?;
+        let got = WaitForSingleObject(h, INFINITE);
+        if got == WAIT_OBJECT_0 || got == WAIT_ABANDONED {
+            Some(Presence(h))
+        } else {
+            let _ = CloseHandle(h);
+            None
+        }
+    }
+}
+
 /// Decides the role. `message` is sent to the primary when one exists ("" = just focus a new window/tab).
 pub fn acquire(message: &str) -> Role {
     acquire_app(&instance_name(), message)
