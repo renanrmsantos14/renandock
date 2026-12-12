@@ -1,13 +1,13 @@
 # Categoria Betinhos nas notificações
 
 - Nível: 2 (integração nova com o Dataverse, login Microsoft no app, módulo novo; não cabe numa sessão)
-- Etapa: 4 de 7 Go
-- Próximo passo: Go no card · com você
+- Etapa: 5 de 7 Construir
+- Próximo passo: tarefas 1 e 2 em paralelo · sozinho
 - Branch e PR: `t3/categoria-betinhos-notificacoes` · ainda não
 - Protótipo: sem protótipo (o aviso usa o cartão que já existe; Configurações ganha só uma seção simples)
-- Go: pendente
+- Go: 12/12/2026 20:00 por Renan (card; 5 tarefas)
 - PROD: não se aplica ao app (release automático no merge da `main`); o Dataverse PROD é só leitura
-- Atualizado: 12/12/2026 20:05
+- Atualizado: 12/12/2026 20:00
 
 Pedido veio da sessão do Sistema Betinhos (notificações desktop, PR #1200 do Betinhos-Sistema, mesclado na `develop`).
 
