@@ -32,19 +32,13 @@ impl Cliente {
     }
 
     /// GET em `<org>/api/data/v9.2/<caminho_com_query>`. A query vai crua (`$filter=a eq 1 and b eq 'x'`); o percent-encode é
-    /// feito aqui. Um 401 renova o token uma vez e repete.
+    /// feito aqui. Um 401 renova o token uma vez e repete; se a renovação deu certo e o Dataverse recusa de novo, o login vale e o
+    /// problema é outro (permissão, usuário desativado): fica `Http(401)`, não login expirado.
     pub fn get_json(&self, caminho_com_query: &str) -> Result<serde_json::Value, Erro> {
         let url = montar_url(self.sessao.ambiente().url(), caminho_com_query);
-        let token = self.sessao.token()?;
-        match self.get(&url, &token)? {
-            Resposta::Ok(v) => Ok(v),
-            Resposta::NaoAutorizado => {
-                let token = self.sessao.renovar()?;
-                match self.get(&url, &token)? {
-                    Resposta::Ok(v) => Ok(v),
-                    Resposta::NaoAutorizado => Err(Erro::LoginExpirado),
-                }
-            }
+        match self.get(&url, &self.sessao.token()?) {
+            Err(Erro::Http(401)) => self.get(&url, &self.sessao.renovar()?),
+            r => r,
         }
     }
 
@@ -62,7 +56,7 @@ impl Cliente {
         ler_funcionario(&v)
     }
 
-    fn get(&self, url: &str, token: &str) -> Result<Resposta, Erro> {
+    fn get(&self, url: &str, token: &str) -> Result<serde_json::Value, Erro> {
         let mut r = self
             .agente
             .get(url)
@@ -72,26 +66,16 @@ impl Cliente {
             .header("Accept", "application/json")
             .call()
             .map_err(|e| classificar_ureq(&e))?;
-        let status = r.status().as_u16();
-        if status == 401 {
-            return Ok(Resposta::NaoAutorizado);
-        }
-        classificar_status(status)?;
+        classificar_status(r.status().as_u16())?;
         let corpo = r.body_mut().read_to_string().map_err(|e| classificar_ureq(&e))?;
-        serde_json::from_str(&corpo).map(Resposta::Ok).map_err(|_| Erro::Resposta("JSON inválido".into()))
+        serde_json::from_str(&corpo).map_err(|_| Erro::Resposta("JSON inválido".into()))
     }
 }
 
-enum Resposta {
-    Ok(serde_json::Value),
-    NaoAutorizado,
-}
-
-/// Status HTTP de uma resposta do Dataverse: 2xx segue; 401 (depois da nova tentativa) é login expirado; o resto é `Http`.
+/// Status HTTP de uma resposta do Dataverse: 2xx segue, o resto é `Http` (inclusive 401: login expirado só vem da renovação).
 pub(crate) fn classificar_status(status: u16) -> Result<(), Erro> {
     match status {
         200..=299 => Ok(()),
-        401 => Err(Erro::LoginExpirado),
         s => Err(Erro::Http(s)),
     }
 }
@@ -186,7 +170,7 @@ mod tests {
     fn status_classificado() {
         assert_eq!(classificar_status(200), Ok(()));
         assert_eq!(classificar_status(204), Ok(()));
-        assert_eq!(classificar_status(401), Err(Erro::LoginExpirado));
+        assert_eq!(classificar_status(401), Err(Erro::Http(401)), "401 depois de renovar não é login expirado");
         assert_eq!(classificar_status(403), Err(Erro::Http(403)));
         assert_eq!(classificar_status(429), Err(Erro::Http(429)));
         assert_eq!(classificar_status(503), Err(Erro::Http(503)));

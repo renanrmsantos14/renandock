@@ -429,19 +429,32 @@ pub fn selecionar_avisos(candidatos: &[Aviso], avisados: &HashSet<String>, agora
 
 // ------------------------------------------------------------------ state and cycle
 
-/// What survives between cycles (and restarts): one watermark per source and the ids already warned. `None` watermark = first load
-/// of that source: the cycle only seeds it, the history does not become notices.
+/// What survives between cycles (and restarts): whose it is, one watermark per source, the ids already warned and whether the
+/// "sign in again" toast went out. `None` watermark = first load of that source: the cycle only seeds it, the history does not become
+/// notices.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Estado {
+    /// The Dataverse user (WhoAmI) the watermarks belong to.
+    pub usuario: Option<String>,
     pub marca_app: Option<i64>,
     pub marca_planner: Option<i64>,
     /// Oldest first; at most `LIMITE_AVISADOS`.
     pub avisados: Vec<String>,
+    /// The expired login was warned: a restart does not warn it again.
+    pub login_avisado: bool,
 }
 
-const CABECALHO: &str = "betinhos-estado 1";
+const CABECALHO: &str = "betinhos-estado 2";
 
 impl Estado {
+    /// The state of `usuario`: this one when it is theirs, else a first load (another account signed in: its history is not ours
+    /// to warn).
+    pub fn do_usuario(&mut self, usuario: &str) {
+        if self.usuario.as_deref() != Some(usuario) {
+            *self = Estado { usuario: Some(usuario.to_string()), ..Estado::default() };
+        }
+    }
+
     /// First load of both sources: the cycle only seeds the watermarks and queries nothing.
     pub fn primeira_carga(&self) -> bool {
         self.marca_app.is_none() && self.marca_planner.is_none()
@@ -461,22 +474,25 @@ impl Estado {
     /// cycle starts at the instant of the load and does not warn what already existed.
     pub fn semeado(&self, agora_ms: i64) -> Estado {
         let semente = agora_ms + FOLGA_CONSULTA_MS;
-        Estado {
-            marca_app: self.marca_app.or(Some(semente)),
-            marca_planner: self.marca_planner.or(Some(semente)),
-            avisados: self.avisados.clone(),
-        }
+        Estado { marca_app: self.marca_app.or(Some(semente)), marca_planner: self.marca_planner.or(Some(semente)), ..self.clone() }
     }
 
-    /// Plain text, one `key=value` per line (no JSON dependency): header, `app=`, `planner=` (absent when unseeded) and one
-    /// `avisado=` per id, oldest first. Ids with a line break cannot be written and are left out (a Dataverse GUID never has one).
+    /// Plain text, one `key=value` per line (no JSON dependency): header, `usuario=`, `app=`, `planner=` (each absent when unknown),
+    /// `login_avisado=1` and one `avisado=` per id, oldest first. Ids with a line break cannot be written and are left out (a
+    /// Dataverse GUID never has one).
     pub fn para_texto(&self) -> String {
         let mut saida = format!("{CABECALHO}\n");
+        if let Some(u) = self.usuario.as_ref().filter(|u| !u.contains(['\n', '\r'])) {
+            saida.push_str(&format!("usuario={u}\n"));
+        }
         if let Some(m) = self.marca_app {
             saida.push_str(&format!("app={m}\n"));
         }
         if let Some(m) = self.marca_planner {
             saida.push_str(&format!("planner={m}\n"));
+        }
+        if self.login_avisado {
+            saida.push_str("login_avisado=1\n");
         }
         let validos: Vec<&String> = self.avisados.iter().filter(|id| !id.contains(['\n', '\r'])).collect();
         for id in &validos[validos.len().saturating_sub(LIMITE_AVISADOS)..] {
@@ -496,6 +512,8 @@ impl Estado {
         for linha in linhas {
             let Some((chave, valor)) = linha.split_once('=') else { continue };
             match chave {
+                "usuario" if !valor.is_empty() => estado.usuario = Some(valor.to_string()),
+                "login_avisado" => estado.login_avisado = valor.trim() == "1",
                 "app" => estado.marca_app = valor.trim().parse().ok().or(estado.marca_app),
                 "planner" => estado.marca_planner = valor.trim().parse().ok().or(estado.marca_planner),
                 "avisado" if !valor.is_empty() => estado.avisados.push(valor.to_string()),
@@ -547,7 +565,7 @@ pub fn ciclo<E>(estado: &Estado, linhas_app: Result<Vec<LinhaApp>, E>, linhas_pl
     let excesso = avisados.len().saturating_sub(LIMITE_AVISADOS);
     avisados.drain(..excesso);
 
-    let mut novo = Estado { marca_app: semeado.marca_app, marca_planner: semeado.marca_planner, avisados };
+    let mut novo = Estado { avisados, ..semeado };
     if let (true, Some(marca)) = (app_ok, estado.marca_app) {
         let vistas: Vec<i64> = linhas_app.iter().map(|l| ms(&l.createdon)).collect();
         novo.marca_app = Some(proxima_marca(marca, &vistas));
@@ -823,9 +841,11 @@ mod tests {
 
     #[test]
     fn estado_vai_e_volta_em_texto() {
-        let e = Estado { marca_app: Some(1_797_017_405_000), marca_planner: None, avisados: vec!["a".into(), "b-2".into()] };
+        let e = Estado { marca_app: Some(1_797_017_405_000), avisados: vec!["a".into(), "b-2".into()], ..Estado::default() };
         assert_eq!(Estado::de_texto(&e.para_texto()), Some(e));
-        let cheio = Estado { marca_app: Some(1), marca_planner: Some(2), avisados: (0..250).map(|i| format!("id{i}")).collect() };
+        let com_tudo = Estado { usuario: Some("6f9619ff-8b86-d011-b42d-00c04fc964ff".into()), login_avisado: true, ..estado_com(7) };
+        assert_eq!(Estado::de_texto(&com_tudo.para_texto()), Some(com_tudo));
+        let cheio = Estado { marca_app: Some(1), marca_planner: Some(2), avisados: (0..250).map(|i| format!("id{i}")).collect(), ..Estado::default() };
         let lido = Estado::de_texto(&cheio.para_texto()).unwrap();
         assert_eq!(lido.avisados.len(), LIMITE_AVISADOS);
         assert_eq!(lido.avisados.first().map(String::as_str), Some("id50"));
@@ -837,8 +857,20 @@ mod tests {
         assert_eq!(Estado::de_texto(""), None);
         assert_eq!(Estado::de_texto("{\"x\":1}"), None);
         assert_eq!(Estado::de_texto("betinhos-estado 9\napp=1\n"), None);
-        let e = Estado::de_texto("betinhos-estado 1\napp=abc\nlixo\nplanner=7\nfuturo=1\n").unwrap();
+        assert_eq!(Estado::de_texto("betinhos-estado 1\napp=1\n"), None, "the version without the user is a first load");
+        let e = Estado::de_texto("betinhos-estado 2\napp=abc\nlixo\nplanner=7\nfuturo=1\n").unwrap();
         assert_eq!((e.marca_app, e.marca_planner), (None, Some(7)));
+    }
+
+    #[test]
+    fn outro_usuario_e_primeira_carga() {
+        let mut e = Estado { usuario: Some("u1".into()), login_avisado: true, avisados: vec!["a".into()], ..estado_com(7) };
+        let antes = e.clone();
+        e.do_usuario("u1");
+        assert_eq!(e, antes, "same user: nothing changes");
+        e.do_usuario("u2");
+        assert_eq!(e, Estado { usuario: Some("u2".into()), ..Estado::default() });
+        assert!(e.primeira_carga());
     }
 
     #[test]
@@ -858,7 +890,7 @@ mod tests {
     const AGORA: i64 = 1_797_017_405_000; // 2026-12-11T19:30:05Z
 
     fn estado_com(marca_ms: i64) -> Estado {
-        Estado { marca_app: Some(marca_ms), marca_planner: Some(marca_ms), avisados: Vec::new() }
+        Estado { marca_app: Some(marca_ms), marca_planner: Some(marca_ms), ..Estado::default() }
     }
     fn linha_app_agora(id: &str, atras_ms: i64) -> LinhaApp {
         LinhaApp { createdon: iso_de_ms(AGORA - atras_ms), ..app(id) }
@@ -880,7 +912,7 @@ mod tests {
 
     #[test]
     fn uma_fonte_sem_marca_so_semeia_e_a_outra_segue() {
-        let estado = Estado { marca_app: Some(AGORA - 600_000), marca_planner: None, avisados: Vec::new() };
+        let estado = Estado { marca_app: Some(AGORA - 600_000), ..Estado::default() };
         let (avisos, novo) = ciclo::<Erro>(&estado, Ok(vec![linha_app_agora("a", 10_000)]), Ok(vec![plan("p", "quote_urgent")]), AGORA);
         assert_eq!(ids(&avisos), ["a"]);
         assert_eq!(novo.marca_planner, Some(AGORA + FOLGA_CONSULTA_MS));

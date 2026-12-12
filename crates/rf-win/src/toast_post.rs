@@ -9,7 +9,6 @@
 //!
 //! Every text that goes into the toast is escaped: device and file names come from other machines and must never be read as XML.
 
-use std::collections::HashMap;
 use std::sync::Mutex;
 
 use windows::Data::Xml::Dom::XmlDocument;
@@ -19,8 +18,25 @@ use windows::core::{HSTRING, IInspectable, Interface};
 
 const GROUP: &str = "renandock";
 
-/// The toasts shown and not yet taken away, by tag: kept so their Activated handlers stay alive.
-static LIVE: Mutex<Option<HashMap<String, ToastNotification>>> = Mutex::new(None);
+/// The toasts shown and not yet taken away (app id, tag, toast), oldest first: kept so their Activated handlers stay alive.
+static LIVE: Mutex<Vec<(String, String, ToastNotification)>> = Mutex::new(Vec::new());
+
+/// At most this many toasts of one app keep their click alive: a notice program that posts all day must not grow the list for ever.
+/// The oldest lose their handler (they stay in the notification list, and a click on them does nothing).
+const LIVE_PER_APP: usize = 50;
+
+/// Adds `item` to `live` (replacing the one with the same tag) and lets go of the oldest of `app_id` beyond `cap`.
+fn keep<T>(live: &mut Vec<(String, String, T)>, app_id: &str, tag: &str, item: T, cap: usize) {
+    live.retain(|(_, t, _)| t != tag);
+    live.push((app_id.to_string(), tag.to_string(), item));
+    let of_app = live.iter().filter(|(a, _, _)| a == app_id).count();
+    let mut extra = of_app.saturating_sub(cap);
+    live.retain(|(a, _, _)| {
+        let drop = extra > 0 && a == app_id;
+        extra -= usize::from(drop);
+        !drop
+    });
+}
 
 pub struct Button {
     pub label: String,
@@ -62,7 +78,7 @@ pub fn show(app_id: &str, toast: &Toast, on_activate: impl Fn(String) + Send + S
         Ok(())
     }))?;
     notifier.Show(&n)?;
-    LIVE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(toast.tag.to_string(), n);
+    keep(&mut LIVE.lock().unwrap_or_else(|e| e.into_inner()), app_id, toast.tag, n, LIVE_PER_APP);
     Ok(())
 }
 
@@ -78,6 +94,14 @@ pub fn register_app_id(app_id: &str, display_name: &str, icon: Option<&str>) -> 
     Ok(())
 }
 
+/// Takes back [`register_app_id`] (the key and its name). One that is not there is no error.
+pub fn unregister_app_id(app_id: &str) -> windows::core::Result<()> {
+    match windows_registry::CURRENT_USER.remove_tree(format!(r"Software\Classes\AppUserModelId\{app_id}")) {
+        Err(e) if e.code() == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.to_hresult() => Ok(()),
+        r => r,
+    }
+}
+
 /// Joins the calling thread (a worker of ours that posts toasts) to the multithreaded apartment, so the Activated handlers of its
 /// toasts are delivered without a message loop. Harmless if the thread already has an apartment.
 pub fn join_mta() {
@@ -89,9 +113,7 @@ pub fn join_mta() {
 
 /// Takes a toast away (answered elsewhere, or no longer asked).
 pub fn remove(app_id: &str, tag: &str) {
-    if let Some(live) = LIVE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        live.remove(tag);
-    }
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, t, _)| t != tag);
     if let Ok(history) = ToastNotificationManager::History() {
         let _ = history.RemoveGroupedTagWithId(&HSTRING::from(tag), &HSTRING::from(GROUP), &HSTRING::from(app_id));
     }
@@ -142,6 +164,20 @@ pub fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_keeps_at_most_its_cap_of_live_toasts_and_loses_the_oldest() {
+        let mut live = Vec::new();
+        keep(&mut live, "ferry", "q1", (), 2);
+        for tag in ["a", "b", "c"] {
+            keep(&mut live, "betinhos", tag, (), 2);
+        }
+        let tags: Vec<&str> = live.iter().map(|(_, t, _)| t.as_str()).collect();
+        assert_eq!(tags, ["q1", "b", "c"], "the other app's toast stays");
+        keep(&mut live, "betinhos", "b", (), 2);
+        let tags: Vec<&str> = live.iter().map(|(_, t, _)| t.as_str()).collect();
+        assert_eq!(tags, ["q1", "c", "b"], "the same tag replaces, and counts once");
+    }
 
     #[test]
     fn names_from_other_machines_cannot_break_out_of_the_xml() {

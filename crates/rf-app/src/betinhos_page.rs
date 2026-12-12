@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName as L;
 use gpui_kit::*;
 
-use crate::betinhos::auth::{Ambiente, Sessao};
+use crate::betinhos::ambiente_de;
+use crate::betinhos::auth::Ambiente;
 use crate::betinhos::ciclo::{self, Situacao};
 use crate::select_box::{Choice, select_box};
 use crate::settings::{self, Settings};
@@ -26,11 +27,7 @@ use crate::theme::Palette;
 pub(crate) enum Acao {
     Entrar,
     Sair,
-}
-
-/// The environment the setting names: "dev" is DEV, anything else (and the default) is PROD, the read-only one.
-pub(crate) fn ambiente_de(s: &Settings) -> Ambiente {
-    if s.betinhos_ambiente.eq_ignore_ascii_case(Ambiente::Dev.chave()) { Ambiente::Dev } else { Ambiente::Prod }
+    Cancelar,
 }
 
 /// The words of the state line.
@@ -45,30 +42,23 @@ pub(crate) fn texto(situacao: &Situacao) -> String {
     }
 }
 
-/// The button of a state: sign in where there is no working login, sign out where there is one, none while the browser is open.
-pub(crate) fn acao(situacao: &Situacao) -> Option<Acao> {
+/// The button of a state: sign in where there is no working login, sign out where there is one, give up while the browser is open.
+pub(crate) fn acao(situacao: &Situacao) -> Acao {
     match situacao {
-        Situacao::Desligado | Situacao::LoginExpirado | Situacao::Erro(_) => Some(Acao::Entrar),
-        Situacao::Conectado { .. } | Situacao::SemRede => Some(Acao::Sair),
-        Situacao::Entrando => None,
+        Situacao::Desligado | Situacao::LoginExpirado | Situacao::Erro(_) => Acao::Entrar,
+        Situacao::Conectado { .. } | Situacao::SemRede => Acao::Sair,
+        Situacao::Entrando => Acao::Cancelar,
     }
 }
 
-/// Picks an environment: the cycle of the other one stops (its login stays in its file) and the picked one starts at once when it
-/// has a saved login; without one the page offers "Giriş yap".
+/// Picks an environment. The cycle follows the setting (the other one's login stays in its file) and starts the picked one from a
+/// first load when it has a saved login; without one the page offers "Giriş yap".
 fn trocar(novo: Ambiente, cx: &mut App) {
     if ambiente_de(cx.global::<Settings>()) == novo {
         return;
     }
+    ciclo::trocou(novo);
     settings::update(cx, |s| s.betinhos_ambiente = novo.chave().to_string());
-    ciclo::desligar();
-    ciclo::ligar(novo);
-    cx.refresh_windows();
-}
-
-/// Called at startup (main process): the cycle of the chosen environment, from its saved login.
-pub(crate) fn iniciar(cx: &mut App) {
-    ciclo::ligar(ambiente_de(cx.global::<Settings>()));
 }
 
 pub(crate) fn page(p: &Palette, s: &Settings, _cx: &mut App) -> Vec<AnyElement> {
@@ -85,20 +75,22 @@ pub(crate) fn page(p: &Palette, s: &Settings, _cx: &mut App) -> Vec<AnyElement> 
         }),
     );
     let controle = match acao(&situacao) {
-        Some(Acao::Entrar) => button("betinhos-entrar", p, t!("Giriş yap"), move |_, cx| {
+        Acao::Entrar => button("betinhos-entrar", p, t!("Giriş yap"), move |_, cx| {
             ciclo::entrar(ambiente_de(cx.global::<Settings>()));
             cx.refresh_windows();
         }),
-        Some(Acao::Sair) => {
+        Acao::Sair => {
             // (the one that is connected, which is the chosen one unless the setting was edited by hand meanwhile)
             let alvo = if let Situacao::Conectado { ambiente } = &situacao { *ambiente } else { atual };
             button("betinhos-sair", p, t!("Çıkış yap"), move |_, cx| {
-                ciclo::desligar();
-                Sessao::sair(alvo);
+                ciclo::sair(alvo);
                 cx.refresh_windows();
             })
         }
-        None => div().into_any_element(),
+        Acao::Cancelar => button("betinhos-cancelar", p, t!("İptal"), move |_, cx| {
+            ciclo::cancelar();
+            cx.refresh_windows();
+        }),
     };
     let estado = card(p, L::User, t!("Durum"), Some(texto(&situacao).as_str()), controle);
     vec![ajuda.into_any_element(), ambiente, estado]
@@ -139,7 +131,8 @@ pub(crate) fn seen(window: AnyWindowHandle, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // (not `super::*`: GPUI's own `test` attribute would come with it and stand for the standard one, which recursed in CI)
+    use super::{Acao, Ambiente, Settings, Situacao, acao, ambiente_de, texto};
 
     fn todas() -> Vec<Situacao> {
         vec![
@@ -174,12 +167,12 @@ mod tests {
 
     #[test]
     fn the_button_follows_the_state() {
-        assert_eq!(acao(&Situacao::Desligado), Some(Acao::Entrar));
-        assert_eq!(acao(&Situacao::LoginExpirado), Some(Acao::Entrar));
-        assert_eq!(acao(&Situacao::Erro("x".into())), Some(Acao::Entrar));
-        assert_eq!(acao(&Situacao::Conectado { ambiente: Ambiente::Dev }), Some(Acao::Sair));
-        assert_eq!(acao(&Situacao::SemRede), Some(Acao::Sair));
-        assert_eq!(acao(&Situacao::Entrando), None, "while the browser is open there is nothing to press");
+        assert_eq!(acao(&Situacao::Desligado), Acao::Entrar);
+        assert_eq!(acao(&Situacao::LoginExpirado), Acao::Entrar);
+        assert_eq!(acao(&Situacao::Erro("x".into())), Acao::Entrar);
+        assert_eq!(acao(&Situacao::Conectado { ambiente: Ambiente::Dev }), Acao::Sair);
+        assert_eq!(acao(&Situacao::SemRede), Acao::Sair);
+        assert_eq!(acao(&Situacao::Entrando), Acao::Cancelar, "while the browser is open the login can be given up");
     }
 
     #[test]
@@ -208,6 +201,7 @@ mod tests {
             "Ortam",
             "Giriş yap",
             "Çıkış yap",
+            "İptal",
             "Sistema Betinhos'un uyarılarını, Sistem kapalıyken bile zilde gösterir.",
             "PROD gerçek veridir (yalnız okunur); DEV deneme içindir.",
         ] {

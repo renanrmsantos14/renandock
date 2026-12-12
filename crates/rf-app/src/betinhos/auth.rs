@@ -13,7 +13,7 @@ use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use parking_lot::Mutex;
 use sha2::{Digest as _, Sha256};
@@ -199,26 +199,28 @@ pub(crate) fn url_autorizacao(ambiente: Ambiente, redirect: &str, challenge: &st
 /// O que voltou do navegador no redirect.
 #[derive(PartialEq, Eq)]
 pub(crate) enum Volta {
-    /// Login aprovado: o código (segredo de uso único) e o `state`.
-    Codigo { code: String, state: String },
-    /// O Entra recusou ou o usuário cancelou (`error=access_denied`, …).
-    Recusa { erro: String, descricao: String, state: Option<String> },
-    /// Outra requisição (favicon, conexão vazia): ignorar e seguir esperando.
+    /// Login aprovado: o código (segredo de uso único).
+    Codigo(String),
+    /// O Entra recusou ou o usuário cancelou: o `error` (`access_denied`, …) e o código `AADSTSnnnnn` da descrição, se houver. O
+    /// resto da descrição fica de fora (pode trazer nome de usuário ou de tenant).
+    Recusa { erro: String, aadsts: Option<String> },
+    /// Outra requisição (favicon, conexão vazia, `state` ausente ou diferente): ignorar e seguir esperando.
     Outra,
 }
 
 impl fmt::Debug for Volta {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Volta::Codigo { .. } => f.write_str("Codigo { code: ***, state: *** }"),
-            Volta::Recusa { erro, .. } => write!(f, "Recusa {{ erro: {erro:?} }}"),
+            Volta::Codigo(_) => f.write_str("Codigo(***)"),
+            Volta::Recusa { erro, aadsts } => write!(f, "Recusa {{ erro: {erro:?}, aadsts: {aadsts:?} }}"),
             Volta::Outra => f.write_str("Outra"),
         }
     }
 }
 
-/// Lê a primeira linha da requisição HTTP (`GET /?code=…&state=… HTTP/1.1`).
-pub(crate) fn ler_volta(primeira_linha: &str) -> Volta {
+/// Lê a primeira linha da requisição HTTP (`GET /?code=…&state=… HTTP/1.1`). Só vale a volta com o `state` deste login: sem ele,
+/// ou com outro, é uma requisição qualquer (outra aba, um login antigo, alguém tentando encerrar este) e o login segue esperando.
+pub(crate) fn ler_volta(primeira_linha: &str, state_esperado: &str) -> Volta {
     let mut partes = primeira_linha.split_whitespace();
     let (Some("GET"), Some(alvo)) = (partes.next(), partes.next()) else {
         return Volta::Outra;
@@ -241,14 +243,24 @@ pub(crate) fn ler_volta(primeira_linha: &str) -> Volta {
             _ => {}
         }
     }
+    if !state.is_some_and(|s| mesmo_state(&s, state_esperado)) {
+        return Volta::Outra;
+    }
     match (code, erro) {
-        (_, Some(erro)) => Volta::Recusa { erro, descricao: descricao.unwrap_or_default(), state },
-        (Some(code), None) if !code.is_empty() => match state {
-            Some(state) => Volta::Codigo { code, state },
-            None => Volta::Recusa { erro: "sem_state".into(), descricao: String::new(), state: None },
+        (_, Some(erro)) => Volta::Recusa {
+            erro: erro.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(40).collect(),
+            aadsts: descricao.as_deref().and_then(codigo_aadsts),
         },
+        (Some(code), None) if !code.is_empty() => Volta::Codigo(code),
         _ => Volta::Outra,
     }
+}
+
+/// O código `AADSTSnnnnn` de uma descrição de erro do Entra.
+fn codigo_aadsts(descricao: &str) -> Option<String> {
+    let resto = &descricao[descricao.find("AADSTS")? + 6..];
+    let digitos: String = resto.chars().take_while(char::is_ascii_digit).collect();
+    (!digitos.is_empty()).then(|| format!("AADSTS{digitos}"))
 }
 
 /// Compara o `state` sem atalho por byte (evita vazar por tempo quanto do valor bate).
@@ -341,6 +353,8 @@ pub(crate) fn pagina(ok: bool) -> String {
 
 struct Estado {
     refresh: String,
+    /// Quando foi gravado o arquivo do token que esta sessão tem (o que ela leu, ou o que ela mesma gravou ao renovar).
+    marca: Option<SystemTime>,
     acesso: Option<(String, Instant)>,
     /// Depois de um `invalid_grant`, não tenta mais renovar até um novo login.
     expirada: bool,
@@ -359,46 +373,41 @@ impl fmt::Debug for Sessao {
     }
 }
 
+/// Login interativo no navegador padrão: devolve o refresh token, que o chamador grava com [`guardar`] se o login ainda valer.
+/// Bloqueia até o login voltar (no máximo 5 min, ou até `cancelado()`): chame numa thread própria.
+pub fn entrar(ambiente: Ambiente, cancelado: &dyn Fn() -> bool) -> Result<String, Erro> {
+    let verifier = pkce_verifier(&aleatorio::<32>()?);
+    let challenge = pkce_challenge(&verifier);
+    let state = base64url(&aleatorio::<16>()?);
+
+    let ouvinte = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| Erro::Login("porta local indisponível".into()))?;
+    let porta = ouvinte.local_addr().map_err(|_| Erro::Login("porta local indisponível".into()))?.port();
+    let redirect = format!("http://localhost:{porta}");
+
+    abrir_navegador(&url_autorizacao(ambiente, &redirect, &challenge, &state))?;
+    log::info!("betinhos: login aberto no navegador ({})", ambiente.rotulo());
+
+    let code = esperar_volta(&ouvinte, &state, cancelado)?;
+    drop(ouvinte);
+
+    let tokens = trocar(&[
+        ("client_id", CLIENT_ID),
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("redirect_uri", redirect.as_str()),
+        ("code_verifier", verifier.as_str()),
+        ("scope", ambiente.escopo().as_str()),
+    ])?;
+    log::info!("betinhos: login concluído ({})", ambiente.rotulo());
+    tokens.refresh.ok_or_else(|| Erro::Resposta("token: sem refresh_token".into()))
+}
+
 impl Sessao {
-    /// Login interativo no navegador padrão. Bloqueia até o login voltar (no máximo 5 min): chame numa thread própria.
-    pub fn entrar(ambiente: Ambiente) -> Result<Sessao, Erro> {
-        let verifier = pkce_verifier(&aleatorio::<32>()?);
-        let challenge = pkce_challenge(&verifier);
-        let state = base64url(&aleatorio::<16>()?);
-
-        let ouvinte = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| Erro::Login("porta local indisponível".into()))?;
-        let porta = ouvinte.local_addr().map_err(|_| Erro::Login("porta local indisponível".into()))?.port();
-        let redirect = format!("http://localhost:{porta}");
-
-        abrir_navegador(&url_autorizacao(ambiente, &redirect, &challenge, &state))?;
-        log::info!("betinhos: login aberto no navegador ({})", ambiente.rotulo());
-
-        let code = esperar_volta(&ouvinte, &state)?;
-        drop(ouvinte);
-
-        let tokens = trocar(&[
-            ("client_id", CLIENT_ID),
-            ("grant_type", "authorization_code"),
-            ("code", code.as_str()),
-            ("redirect_uri", redirect.as_str()),
-            ("code_verifier", verifier.as_str()),
-            ("scope", ambiente.escopo().as_str()),
-        ])?;
-        let Some(refresh) = tokens.refresh.clone() else {
-            return Err(Erro::Resposta("token: sem refresh_token".into()));
-        };
-        guardar(ambiente, &refresh)?;
-        log::info!("betinhos: login concluído ({})", ambiente.rotulo());
-        Ok(Sessao {
-            ambiente,
-            estado: Mutex::new(Estado { refresh, acesso: Some((tokens.acesso, Instant::now() + tokens.expira_em)), expirada: false }),
-        })
-    }
-
     /// Sessão guardada de um login anterior (sem rede: o access token vem na primeira chamada). `None` sem arquivo ou se o
     /// arquivo não decifra (outro usuário do Windows, arquivo corrompido).
     pub fn carregar(ambiente: Ambiente) -> Option<Sessao> {
         let caminho = arquivo(ambiente)?;
+        let marca = marca(ambiente);
         let cifrado = std::fs::read(&caminho).ok()?;
         let claro = match desproteger(&cifrado) {
             Ok(c) => c,
@@ -408,7 +417,7 @@ impl Sessao {
             }
         };
         let refresh = String::from_utf8(claro).ok().filter(|s| !s.is_empty())?;
-        Some(Sessao { ambiente, estado: Mutex::new(Estado { refresh, acesso: None, expirada: false }) })
+        Some(Sessao { ambiente, estado: Mutex::new(Estado { refresh, marca, acesso: None, expirada: false }) })
     }
 
     /// Esquece o login do ambiente: apaga o arquivo do token. Sessões já abertas continuam até o access token expirar.
@@ -424,6 +433,16 @@ impl Sessao {
 
     pub fn ambiente(&self) -> Ambiente {
         self.ambiente
+    }
+
+    /// Quando foi gravado o token que esta sessão tem.
+    pub fn marca(&self) -> Option<SystemTime> {
+        self.estado.lock().marca
+    }
+
+    /// O arquivo do token ainda é o desta sessão: ninguém saiu nem entrou de novo (em qualquer processo) desde que ela o leu.
+    pub fn vigente(&self) -> bool {
+        marca(self.ambiente) == self.marca()
     }
 
     /// Access token válido, renovando pelo refresh token quando falta pouco para expirar.
@@ -467,9 +486,13 @@ impl Sessao {
         if let Some(novo) = tokens.refresh
             && novo != estado.refresh
         {
-            // rotação: o novo substitui o antigo no disco; se não gravar, o antigo ainda vale por um tempo
-            if let Err(e) = guardar(self.ambiente, &novo) {
-                log::warn!("betinhos: não gravou o refresh token renovado: {e}");
+            // rotação: o novo substitui o antigo no disco, mas só se o arquivo ainda for o que esta sessão tem; um Sair (arquivo
+            // apagado) ou um login novo (outro arquivo) depois dela ganha. Se não gravar, o antigo ainda vale por um tempo.
+            if marca(self.ambiente) == estado.marca {
+                match guardar(self.ambiente, &novo) {
+                    Ok(()) => estado.marca = marca(self.ambiente),
+                    Err(e) => log::warn!("betinhos: não gravou o refresh token renovado: {e}"),
+                }
             }
             estado.refresh = novo;
         }
@@ -500,12 +523,14 @@ fn trocar(form: &[(&str, &str)]) -> Result<Tokens, Erro> {
     ler_resposta_token(status, &corpo)
 }
 
-/// Espera a volta do navegador: ignora requisições sem `code`/`error` (favicon, conexões vazias), responde a página e devolve o
-/// código quando o `state` confere.
-fn esperar_volta(ouvinte: &TcpListener, state: &str) -> Result<String, Erro> {
+/// Espera a volta do navegador deste login (ver [`ler_volta`]), responde a página e devolve o código.
+fn esperar_volta(ouvinte: &TcpListener, state: &str, cancelado: &dyn Fn() -> bool) -> Result<String, Erro> {
     ouvinte.set_nonblocking(true).map_err(|_| Erro::Login("porta local indisponível".into()))?;
     let fim = Instant::now() + PRAZO_LOGIN;
     loop {
+        if cancelado() {
+            return Err(Erro::Login("cancelado".into()));
+        }
         if Instant::now() >= fim {
             return Err(Erro::Login("prazo de 5 minutos esgotado".into()));
         }
@@ -520,22 +545,16 @@ fn esperar_volta(ouvinte: &TcpListener, state: &str) -> Result<String, Erro> {
         let Some(linha) = primeira_linha(&mut conexao) else {
             continue;
         };
-        match ler_volta(&linha) {
+        match ler_volta(&linha, state) {
             Volta::Outra => {
                 let _ = conexao.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             }
-            Volta::Recusa { erro, descricao, .. } => {
+            Volta::Recusa { erro, aadsts } => {
                 let _ = conexao.write_all(pagina(false).as_bytes());
-                let motivo = if erro == "access_denied" { "cancelado".to_owned() } else { erro };
-                // a descrição do Entra (AADSTS…) não tem segredo e ajuda a entender a recusa
-                log::warn!("betinhos: login recusado: {motivo} {}", descricao.lines().next().unwrap_or(""));
-                return Err(Erro::Login(motivo));
+                log::warn!("betinhos: login recusado: {erro} {}", aadsts.as_deref().unwrap_or(""));
+                return Err(Erro::Login(if erro == "access_denied" { "cancelado".to_owned() } else { erro }));
             }
-            Volta::Codigo { code, state: recebido } => {
-                if !mesmo_state(&recebido, state) {
-                    let _ = conexao.write_all(pagina(false).as_bytes());
-                    return Err(Erro::Login("state diferente".into()));
-                }
+            Volta::Codigo(code) => {
                 let _ = conexao.write_all(pagina(true).as_bytes());
                 let _ = conexao.flush();
                 return Ok(code);
@@ -566,18 +585,19 @@ fn primeira_linha(conexao: &mut TcpStream) -> Option<String> {
 
 /// `%APPDATA%\RenanDock\betinhos\<ambiente>.token`.
 fn arquivo(ambiente: Ambiente) -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("RenanDock").join("betinhos").join(format!("{}.token", ambiente.chave())))
+    super::arquivo(&format!("{}.token", ambiente.chave()))
 }
 
-/// Cifra e grava o refresh token (arquivo temporário e troca, para não deixar meio arquivo).
-fn guardar(ambiente: Ambiente, refresh: &str) -> Result<(), Erro> {
+/// Quando foi gravado o token do ambiente; `None` sem login. É por ela que o processo do ciclo percebe um login novo ou um Sair
+/// feito em outro processo.
+pub fn marca(ambiente: Ambiente) -> Option<SystemTime> {
+    std::fs::metadata(arquivo(ambiente)?).and_then(|m| m.modified()).ok()
+}
+
+/// Cifra e grava o refresh token.
+pub fn guardar(ambiente: Ambiente, refresh: &str) -> Result<(), Erro> {
     let caminho = arquivo(ambiente).ok_or_else(|| Erro::Resposta("sem pasta %APPDATA%".into()))?;
-    let cifrado = proteger(refresh.as_bytes())?;
-    let pasta = caminho.parent().expect("o arquivo do token tem pasta");
-    std::fs::create_dir_all(pasta).map_err(|e| Erro::Resposta(format!("pasta do token: {}", e.kind())))?;
-    let temporario = caminho.with_extension("token.tmp");
-    std::fs::write(&temporario, &cifrado).map_err(|e| Erro::Resposta(format!("gravar token: {}", e.kind())))?;
-    std::fs::rename(&temporario, &caminho).map_err(|e| Erro::Resposta(format!("gravar token: {}", e.kind())))
+    super::gravar(&caminho, &proteger(refresh.as_bytes())?).map_err(|e| Erro::Resposta(format!("gravar token: {}", e.kind())))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -728,33 +748,36 @@ mod tests {
 
     #[test]
     fn volta_com_codigo() {
-        let v = ler_volta("GET /?code=0.AXo%2Dabc_def&state=st4te&session_state=x HTTP/1.1");
-        assert_eq!(v, Volta::Codigo { code: "0.AXo-abc_def".into(), state: "st4te".into() });
-        assert_eq!(format!("{v:?}"), "Codigo { code: ***, state: *** }");
+        let v = ler_volta("GET /?code=0.AXo%2Dabc_def&state=st4te&session_state=x HTTP/1.1", "st4te");
+        assert_eq!(v, Volta::Codigo("0.AXo-abc_def".into()));
+        assert_eq!(format!("{v:?}"), "Codigo(***)");
     }
 
     #[test]
-    fn volta_com_erro() {
-        let v = ler_volta("GET /?error=access_denied&error_description=AADSTS65004%3A+User+declined&state=s HTTP/1.1");
-        assert_eq!(
-            v,
-            Volta::Recusa { erro: "access_denied".into(), descricao: "AADSTS65004: User declined".into(), state: Some("s".into()) }
-        );
+    fn volta_com_erro_guarda_so_os_codigos() {
+        let v = ler_volta("GET /?error=access_denied&error_description=AADSTS65004%3A+User+ana%40betinhos.com+declined&state=s HTTP/1.1", "s");
+        assert_eq!(v, Volta::Recusa { erro: "access_denied".into(), aadsts: Some("AADSTS65004".into()) });
+        assert!(!format!("{v:?}").contains("ana"), "a descrição não vai para o log");
+        let sem_codigo = ler_volta("GET /?error=server_error&error_description=falhou&state=s HTTP/1.1", "s");
+        assert_eq!(sem_codigo, Volta::Recusa { erro: "server_error".into(), aadsts: None });
     }
 
     #[test]
-    fn volta_sem_state_e_recusada() {
-        assert!(matches!(ler_volta("GET /?code=abc HTTP/1.1"), Volta::Recusa { .. }));
+    fn volta_sem_o_state_deste_login_e_ignorada() {
+        assert_eq!(ler_volta("GET /?code=abc HTTP/1.1", "s"), Volta::Outra);
+        assert_eq!(ler_volta("GET /?code=abc&state=outro HTTP/1.1", "s"), Volta::Outra);
+        assert_eq!(ler_volta("GET /?error=access_denied HTTP/1.1", "s"), Volta::Outra, "um erro sem state não encerra o login");
+        assert_eq!(ler_volta("GET /?error=access_denied&state=velho HTTP/1.1", "s"), Volta::Outra);
     }
 
     #[test]
     fn outras_requisicoes_sao_ignoradas() {
-        assert_eq!(ler_volta("GET /favicon.ico HTTP/1.1"), Volta::Outra);
-        assert_eq!(ler_volta("GET / HTTP/1.1"), Volta::Outra);
-        assert_eq!(ler_volta("GET /outro?code=x&state=y HTTP/1.1"), Volta::Outra);
-        assert_eq!(ler_volta("POST /?code=x&state=y HTTP/1.1"), Volta::Outra);
-        assert_eq!(ler_volta(""), Volta::Outra);
-        assert_eq!(ler_volta("GET /?code=&state=y HTTP/1.1"), Volta::Outra);
+        assert_eq!(ler_volta("GET /favicon.ico HTTP/1.1", "y"), Volta::Outra);
+        assert_eq!(ler_volta("GET / HTTP/1.1", "y"), Volta::Outra);
+        assert_eq!(ler_volta("GET /outro?code=x&state=y HTTP/1.1", "y"), Volta::Outra);
+        assert_eq!(ler_volta("POST /?code=x&state=y HTTP/1.1", "y"), Volta::Outra);
+        assert_eq!(ler_volta("", "y"), Volta::Outra);
+        assert_eq!(ler_volta("GET /?code=&state=y HTTP/1.1", "y"), Volta::Outra);
     }
 
     #[test]

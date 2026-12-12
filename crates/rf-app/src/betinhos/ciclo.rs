@@ -2,45 +2,55 @@
 //! the notices as Windows toasts under their own AppUserModelID, `RenanDock.Betinhos` ("Betinhos"), so the bell, our pop-ups and the
 //! per-app rules treat them as one program. A click opens the Sistema at the notice's destination.
 //!
-//! One worker thread per login, never the UI's. It only runs with a saved login (`Sessao::carregar`); without one nothing is queried.
-//! The state (watermarks and warned ids) lives in `%APPDATA%\RenanDock\betinhos\<env>.estado`, next to the token and outside
-//! `%LOCALAPPDATA%\renandock`, which Velopack's setup wipes. The texts of the notices never reach the log: only ids and counts.
+//! **Which process runs it.** The notices must go on for as long as the dock is open, and the dock is its own process
+//! (`renandock.exe --dock`) that outlives the main one's windows; the main one may also be the only one (no dock). So both
+//! [`candidatar`]: a thread waits for the named mutex [`DONO`] and only its owner runs the cycle. Exactly one cycle per Windows
+//! session; when the owner's process ends, Windows hands the mutex (abandoned) to the next one waiting, which takes over.
+//!
+//! **How the page talks to it.** The page may be in another process, so they only share files in `%APPDATA%\RenanDock\betinhos\`:
+//! the page writes the token (login) or deletes it (Sair) and the setting picks the environment; the owner follows both (the token's
+//! modification time, the settings file) and publishes what it is doing in `situacao`. It runs only with a saved login; without one
+//! nothing is queried. The state (watermarks, warned ids) lives in `<env>.estado`. The texts of the notices never reach the log.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
-use std::path::PathBuf;
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::auth::{Ambiente, Erro, Sessao};
+use super::auth::{self, Ambiente, Erro, Sessao};
 use super::dataverse::Cliente;
 use super::regra::{self, Aviso, Estado, LinhaApp, LinhaPlanner};
 
 /// The AppUserModelID the notices are posted under, and the name Windows shows for it.
 const APP_ID: &str = "RenanDock.Betinhos";
 const NOME: &str = "Betinhos";
+/// The mutex whose owner runs the cycle. Per session (`Local\`); the files it follows are per user.
+const DONO: &str = "Local\\RenanDock.Betinhos.ciclo";
 /// Time between two cycles.
 const INTERVALO: Duration = Duration::from_secs(60);
-/// The wait is cut in slices so `desligar` is felt within a second.
+/// How often the owner looks at the token and the settings, so a login, a Sair or a switch is felt within a second.
 const FATIA: Duration = Duration::from_secs(1);
 /// `$top` of both queries, as in the Sistema.
 const TOP: usize = 50;
 /// Windows keeps a toast tag up to 64 characters.
 const TAG_MAX: usize = 64;
-/// Part of the title of the Sistema's window (the PWA or a browser tab).
+/// The Sistema's own title, alone (the installed app) or after its pages' `<página> · `.
 const TITULO_SISTEMA: &str = "Sistema Betinhos";
+/// The browsers the Sistema runs in (a window of another program with the same title is not the Sistema).
+const NAVEGADORES: [&str; 4] = ["msedge.exe", "chrome.exe", "firefox.exe", "brave.exe"];
 
-// ------------------------------------------------------------------ what the settings page reads
+// ------------------------------------------------------------------ what the settings page reads and asks
 
 /// What the "Betinhos" line of the settings says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Situacao {
-    /// No saved login, or switched off: nothing is queried.
+    /// No saved login: nothing is queried.
     Desligado,
-    /// A browser login is open (`entrar`), or the first cycle after turning on has not answered yet.
+    /// A browser login is open, or the first cycle after it has not answered yet.
     Entrando,
     Conectado { ambiente: Ambiente },
-    /// The refresh token no longer works: only `entrar` fixes it.
+    /// The refresh token no longer works: only a new login fixes it.
     LoginExpirado,
     /// No network or a server hiccup (5xx, 429): the next cycle tries again, silently.
     SemRede,
@@ -48,104 +58,257 @@ pub enum Situacao {
     Erro(String),
 }
 
-struct Controle {
-    /// Bumped by every `ligar`/`desligar`/`entrar`: a worker whose number is no longer the current one stops.
+impl Situacao {
+    /// One line for the `situacao` file.
+    fn para_texto(&self) -> String {
+        match self {
+            Situacao::Desligado => "desligado".into(),
+            Situacao::Entrando => "entrando".into(),
+            Situacao::Conectado { ambiente } => format!("conectado {}", ambiente.chave()),
+            Situacao::LoginExpirado => "login_expirado".into(),
+            Situacao::SemRede => "sem_rede".into(),
+            Situacao::Erro(m) => format!("erro {}", m.replace(['\n', '\r'], " ")),
+        }
+    }
+
+    fn de_texto(texto: &str) -> Option<Situacao> {
+        let (palavra, resto) = texto.trim_end().split_once(' ').unwrap_or((texto.trim_end(), ""));
+        Some(match palavra {
+            "desligado" => Situacao::Desligado,
+            "entrando" => Situacao::Entrando,
+            "conectado" => Situacao::Conectado { ambiente: [Ambiente::Prod, Ambiente::Dev].into_iter().find(|a| a.chave() == resto)? },
+            "login_expirado" => Situacao::LoginExpirado,
+            "sem_rede" => Situacao::SemRede,
+            "erro" => Situacao::Erro(resto.to_string()),
+            _ => return None,
+        })
+    }
+}
+
+/// What this process's page asked for, until the owner's `situacao` catches up.
+enum Pedido {
+    Nenhum,
+    Entrando,
+    /// Show this until the owner publishes something newer than the instant (a login just saved, a Sair, a switch).
+    Esperando(SystemTime, Situacao),
+    Falhou(Situacao),
+}
+
+struct Login {
+    /// Bumped by every `entrar`/`cancelar`/`sair`/`trocou`: a login that ends under another number is dropped, not saved.
     geracao: u64,
-    situacao: Situacao,
+    pedido: Pedido,
 }
 
-static CONTROLE: Mutex<Controle> = Mutex::new(Controle { geracao: 0, situacao: Situacao::Desligado });
+static LOGIN: Mutex<Login> = Mutex::new(Login { geracao: 0, pedido: Pedido::Nenhum });
 
-fn controle() -> std::sync::MutexGuard<'static, Controle> {
-    CONTROLE.lock().unwrap_or_else(|e| e.into_inner())
+fn login() -> std::sync::MutexGuard<'static, Login> {
+    LOGIN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The current situation (cheap; the settings page may call it on every frame).
+/// The current situation, for the page (a tiny file read).
 pub fn situacao() -> Situacao {
-    controle().situacao.clone()
+    let publicada = || {
+        let caminho = super::arquivo("situacao")?;
+        let quando = std::fs::metadata(&caminho).and_then(|m| m.modified()).ok()?;
+        Some((Situacao::de_texto(&std::fs::read_to_string(caminho).ok()?)?, quando))
+    };
+    match &login().pedido {
+        Pedido::Nenhum => publicada().map_or(Situacao::Desligado, |(s, _)| s),
+        Pedido::Entrando => Situacao::Entrando,
+        Pedido::Esperando(desde, s) => match publicada() {
+            Some((p, quando)) if quando >= *desde => p,
+            _ => s.clone(),
+        },
+        Pedido::Falhou(s) => s.clone(),
+    }
 }
 
-/// Called at startup: turns the cycle on for the first environment that has a saved login (PROD first), else stays off.
-pub fn iniciar() {
-    for ambiente in [Ambiente::Prod, Ambiente::Dev] {
-        if ligar(ambiente) {
+/// Browser login for `ambiente` on a thread of its own. The token is saved under the lock and only if nothing (`cancelar`, `sair`,
+/// `trocou`, another `entrar`) came after: a late login never brings back a token the user just threw away.
+pub fn entrar(ambiente: Ambiente) {
+    let geracao = {
+        let mut l = login();
+        l.geracao += 1;
+        l.pedido = Pedido::Entrando;
+        l.geracao
+    };
+    let r = std::thread::Builder::new().name("betinhos-login".into()).spawn(move || {
+        let refresh = auth::entrar(ambiente, &|| login().geracao != geracao);
+        let mut l = login();
+        if l.geracao != geracao {
+            return;
+        }
+        let desde = SystemTime::now();
+        l.pedido = match refresh.and_then(|r| auth::guardar(ambiente, &r)) {
+            Ok(()) => Pedido::Esperando(desde, Situacao::Entrando),
+            Err(e) => Pedido::Falhou(situacao_do_erro(&e)),
+        };
+    });
+    if r.is_err() {
+        login().pedido = Pedido::Falhou(Situacao::Erro("não abriu o login".into()));
+    }
+}
+
+/// Gives up the browser login that is open (its page stays in the browser, answering nothing).
+pub fn cancelar() {
+    let mut l = login();
+    l.geracao += 1;
+    l.pedido = Pedido::Nenhum;
+}
+
+/// Sair: forgets the login of `ambiente` (token), its state (the next login starts with a first load) and the "Betinhos" entry
+/// Windows keeps for the notices. The owner sees the token gone and stops.
+pub fn sair(ambiente: Ambiente) {
+    let mut l = login();
+    l.geracao += 1;
+    l.pedido = Pedido::Esperando(SystemTime::now(), Situacao::Desligado);
+    Sessao::sair(ambiente);
+    apagar_estado(ambiente);
+    if let Err(e) = rf_win::toast_post::unregister_app_id(APP_ID) {
+        log::warn!("betinhos: não removeu o AppUserModelID ({e})");
+    }
+}
+
+/// The environment is about to switch to `novo`: drops a login in progress and `novo`'s old state, so it starts with a first load
+/// (what happened there while it was off is not warned).
+pub fn trocou(novo: Ambiente) {
+    let mut l = login();
+    l.geracao += 1;
+    l.pedido = Pedido::Esperando(SystemTime::now(), Situacao::Desligado);
+    apagar_estado(novo);
+}
+
+// ------------------------------------------------------------------ the owner
+
+/// Called once per process that keeps the dock going (the main one and the dock's): waits on a thread of its own to own [`DONO`],
+/// then runs the cycle for as long as the process lives.
+pub fn candidatar() {
+    let r = std::thread::Builder::new().name("betinhos-dono".into()).spawn(|| {
+        // held by this thread until the process ends
+        let Some(_dono) = rf_win::single_instance::wait_to_own(DONO) else {
+            log::warn!("betinhos: não obteve o mutex do ciclo");
+            return;
+        };
+        laco();
+    });
+    if let Err(e) = r {
+        log::warn!("betinhos: não iniciou o ciclo ({e})");
+    }
+}
+
+/// The environment the settings file names, read again only when the file changes.
+#[derive(Default)]
+struct Escolha {
+    modificado: Option<SystemTime>,
+    ambiente: Option<Ambiente>,
+}
+
+impl Escolha {
+    fn ambiente(&mut self) -> Ambiente {
+        let modificado = crate::settings::path().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+        if self.ambiente.is_none() || modificado != self.modificado {
+            // a file being written (None) keeps the last choice and is read again next time
+            if let Some(s) = crate::settings::Settings::load_readonly() {
+                self.ambiente = Some(super::ambiente_de(&s));
+                self.modificado = modificado;
+            }
+        }
+        self.ambiente.unwrap_or(Ambiente::Prod)
+    }
+}
+
+/// The login being followed: its source (the Dataverse client holds the session) and its state.
+struct Ativo {
+    fonte: DataverseFonte,
+    estado: Estado,
+}
+
+fn laco() {
+    rf_win::toast_post::join_mta();
+    let mut escolha = Escolha::default();
+    let mut seguido: Option<(Ambiente, Option<SystemTime>)> = None;
+    let mut ativo: Option<Ativo> = None;
+    let mut publicada: Option<Situacao> = None;
+    let mut proximo = Instant::now();
+    loop {
+        let ambiente = escolha.ambiente();
+        let agora = (ambiente, auth::marca(ambiente));
+        if seguido != Some(agora) {
+            // a login, a Sair, a switch or a renewal by someone else: start over from the file
+            seguido = Some(agora);
+            ativo = Sessao::carregar(ambiente).map(|s| Ativo { fonte: DataverseFonte::new(Cliente::new(Arc::new(s))), estado: ler_estado(ambiente) });
+            publicar(&mut publicada, if ativo.is_some() { Situacao::Entrando } else { Situacao::Desligado });
+            if ativo.is_some() {
+                if let Err(e) = rf_win::toast_post::register_app_id(APP_ID, NOME, None) {
+                    log::warn!("betinhos: não registrou o AppUserModelID ({e})");
+                }
+                log::info!("betinhos: ciclo seguindo {}", ambiente.rotulo());
+            }
+            proximo = Instant::now();
+        }
+        if let Some(a) = &mut ativo
+            && Instant::now() >= proximo
+        {
+            rodar(a, ambiente, &mut publicada);
+            // the cycle's own renewal rewrote the file: still the same login
+            seguido = Some((ambiente, a.fonte.cliente.sessao().marca()));
+            proximo = Instant::now() + INTERVALO;
+        }
+        std::thread::sleep(FATIA);
+    }
+}
+
+/// One cycle and its effects. Nothing is written or shown once the login it ran with is no longer the file's (a Sair or a new
+/// login while it was querying); the state is checked once more after writing, since a Sair may delete it in between.
+fn rodar(a: &mut Ativo, ambiente: Ambiente, publicada: &mut Option<Situacao>) {
+    let antes = a.estado.clone();
+    let r = passo(&mut a.estado, &mut a.fonte, sistema_aberto(), ambiente, agora_ms());
+    let sessao = a.fonte.cliente.sessao().clone();
+    if !sessao.vigente() {
+        return;
+    }
+    if a.estado != antes {
+        gravar_estado(ambiente, &a.estado);
+        if !sessao.vigente() {
+            apagar_estado(ambiente);
             return;
         }
     }
-}
-
-/// Starts the cycle of `ambiente` with its saved login (replacing a running one). `false`, and `Desligado`, without a saved login.
-pub fn ligar(ambiente: Ambiente) -> bool {
-    match Sessao::carregar(ambiente) {
-        Some(sessao) => {
-            iniciar_com(std::sync::Arc::new(sessao));
-            true
-        }
-        None => {
-            let mut c = controle();
-            c.geracao += 1;
-            c.situacao = Situacao::Desligado;
-            false
-        }
+    publicar(publicada, r.situacao);
+    if !r.avisos.is_empty() {
+        log::info!("betinhos: {} aviso(s) novo(s): {:?}", r.avisos.len(), r.avisos.iter().map(|a| a.id.as_str()).collect::<Vec<_>>());
+    }
+    for aviso in &r.avisos {
+        mostrar(ambiente, &aviso.id, &aviso.titulo, &aviso.corpo, &aviso.destino);
+    }
+    if r.avisar_login {
+        mostrar(ambiente, "betinhos-login", "Betinhos: entre de novo", "O login com a Microsoft expirou. Abra Configurações > Betinhos e entre de novo.", "#/");
     }
 }
 
-/// Stops the cycle. The saved login stays (`Sessao::sair` forgets it).
-pub fn desligar() {
-    let mut c = controle();
-    c.geracao += 1;
-    c.situacao = Situacao::Desligado;
+/// Writes the `situacao` file when it changed (and always the first time, over what a previous owner left).
+fn publicar(publicada: &mut Option<Situacao>, s: Situacao) {
+    if publicada.as_ref() == Some(&s) {
+        return;
+    }
+    let Some(caminho) = super::arquivo("situacao") else { return };
+    if let Err(e) = super::gravar(&caminho, s.para_texto().as_bytes()) {
+        log::warn!("betinhos: não publicou a situação: {}", e.kind());
+    }
+    *publicada = Some(s);
 }
 
-/// Browser login for `ambiente` on a thread of its own; on success the cycle starts. `Entrando` until it ends; a failed or cancelled
-/// login ends as `Erro`.
-pub fn entrar(ambiente: Ambiente) {
-    let geracao = {
-        let mut c = controle();
-        c.geracao += 1;
-        c.situacao = Situacao::Entrando;
-        c.geracao
-    };
-    let r = std::thread::Builder::new().name("betinhos-login".into()).spawn(move || match Sessao::entrar(ambiente) {
-        Ok(sessao) => {
-            // a `desligar` or another `entrar` while the browser was open wins over this login
-            if controle().geracao == geracao {
-                iniciar_com(std::sync::Arc::new(sessao));
-            }
-        }
-        Err(e) => {
-            let mut c = controle();
-            if c.geracao == geracao {
-                c.situacao = situacao_do_erro(&e);
-            }
-        }
-    });
-    if r.is_err() {
-        controle().situacao = Situacao::Erro("não abriu o login".into());
-    }
-}
-
-fn iniciar_com(sessao: std::sync::Arc<Sessao>) {
-    let ambiente = sessao.ambiente();
-    let geracao = {
-        let mut c = controle();
-        c.geracao += 1;
-        c.situacao = Situacao::Entrando;
-        c.geracao
-    };
-    if let Err(e) = rf_win::toast_post::register_app_id(APP_ID, NOME, None) {
-        log::warn!("betinhos: não registrou o AppUserModelID ({e})");
-    }
-    let r = std::thread::Builder::new().name("betinhos-ciclo".into()).spawn(move || laco(sessao, ambiente, geracao));
-    if r.is_err() {
-        controle().situacao = Situacao::Erro("não iniciou o ciclo".into());
-    }
+fn agora_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 // ------------------------------------------------------------------ the pure cycle
 
 /// Where the rows come from. The real one is the Dataverse; the tests pass a fake.
 pub trait Fonte {
+    /// The signed-in Dataverse user (WhoAmI), whose the state is.
+    fn usuario(&mut self) -> Result<String, Erro>;
     fn app(&mut self, inicio_ms: i64) -> Result<Vec<LinhaApp>, Erro>;
     fn planner(&mut self, inicio_ms: i64) -> Result<Vec<LinhaPlanner>, Erro>;
 }
@@ -160,43 +323,50 @@ pub struct Resultado {
     pub avisar_login: bool,
 }
 
-/// One cycle: queries only the sources that have a watermark (the first load queries nothing and only seeds them), runs the rule,
-/// advances `estado`. `login_avisado` remembers that the "sign in again" toast already went out, so an expiry warns once.
-pub fn passo(estado: &mut Estado, login_avisado: &mut bool, fonte: &mut dyn Fonte, sistema_aberto: bool, ambiente: Ambiente, agora_ms: i64) -> Resultado {
+/// One cycle: knows the user first (another user's state is a first load; no user, no `Conectado`), queries only the sources that
+/// have a watermark (the first load queries nothing and only seeds them), runs the rule, advances `estado`. `estado.login_avisado`
+/// remembers that the "sign in again" toast already went out, so an expiry warns once, across restarts too.
+pub fn passo(estado: &mut Estado, fonte: &mut dyn Fonte, sistema_aberto: bool, ambiente: Ambiente, agora_ms: i64) -> Resultado {
+    let (avisos, erro) = match fonte.usuario() {
+        Ok(usuario) => {
+            estado.do_usuario(&usuario);
+            consultar(estado, fonte, agora_ms)
+        }
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    let situacao = erro.as_ref().map_or(Situacao::Conectado { ambiente }, situacao_do_erro);
+    let avisar_login = situacao == Situacao::LoginExpirado && !estado.login_avisado;
+    match situacao {
+        Situacao::LoginExpirado => estado.login_avisado = true,
+        // a good cycle re-arms the warning for the next expiry
+        Situacao::Conectado { .. } => estado.login_avisado = false,
+        _ => {}
+    }
+    Resultado { avisos: if sistema_aberto { Vec::new() } else { avisos }, situacao, avisar_login }
+}
+
+/// The queries and the rule; the error is the worst of the two sources (an expired login outranks a passing failure).
+fn consultar(estado: &mut Estado, fonte: &mut dyn Fonte, agora_ms: i64) -> (Vec<Aviso>, Option<Erro>) {
     let mut erro: Option<Erro> = None;
     let mut guardar = |e: Erro| {
-        // an expired login outranks a passing failure
         if erro.is_none() || e == Erro::LoginExpirado {
             erro = Some(e);
         }
     };
-    let (app, planner) = if estado.primeira_carga() {
-        (Ok(Vec::new()), Ok(Vec::new()))
-    } else {
-        let app = match estado.inicio_app() {
-            Some(inicio) => fonte.app(inicio),
-            None => Ok(Vec::new()),
-        };
-        let planner = match estado.inicio_planner() {
-            Some(inicio) => fonte.planner(inicio),
-            None => Ok(Vec::new()),
-        };
-        (app, planner)
+    let primeira = estado.primeira_carga();
+    let app = match estado.inicio_app() {
+        Some(inicio) if !primeira => fonte.app(inicio),
+        _ => Ok(Vec::new()),
+    };
+    let planner = match estado.inicio_planner() {
+        Some(inicio) if !primeira => fonte.planner(inicio),
+        _ => Ok(Vec::new()),
     };
     let app = app.map_err(&mut guardar);
     let planner = planner.map_err(&mut guardar);
     let (avisos, novo) = regra::ciclo(estado, app, planner, agora_ms);
     *estado = novo;
-
-    let situacao = match &erro {
-        None => Situacao::Conectado { ambiente },
-        Some(e) => situacao_do_erro(e),
-    };
-    let expirado = situacao == Situacao::LoginExpirado;
-    let avisar_login = expirado && !*login_avisado;
-    // a good cycle re-arms the warning for the next expiry
-    *login_avisado = expirado;
-    Resultado { avisos: if sistema_aberto { Vec::new() } else { avisos }, situacao, avisar_login }
+    (avisos, erro)
 }
 
 fn situacao_do_erro(e: &Erro) -> Situacao {
@@ -222,13 +392,8 @@ struct DataverseFonte {
 }
 
 impl DataverseFonte {
-    fn usuario(&mut self) -> Result<String, Erro> {
-        if let Some(u) = &self.usuario {
-            return Ok(u.clone());
-        }
-        let u = self.cliente.who_am_i()?;
-        self.usuario = Some(u.clone());
-        Ok(u)
+    fn new(cliente: Cliente) -> DataverseFonte {
+        DataverseFonte { cliente, usuario: None, funcionario: None, sem_cotacao: false }
     }
 
     fn funcionario(&mut self) -> Result<Option<String>, Erro> {
@@ -243,6 +408,15 @@ impl DataverseFonte {
 }
 
 impl Fonte for DataverseFonte {
+    fn usuario(&mut self) -> Result<String, Erro> {
+        if let Some(u) = &self.usuario {
+            return Ok(u.clone());
+        }
+        let u = self.cliente.who_am_i()?;
+        self.usuario = Some(u.clone());
+        Ok(u)
+    }
+
     fn app(&mut self, inicio_ms: i64) -> Result<Vec<LinhaApp>, Erro> {
         let usuario = self.usuario()?;
         let v = self.cliente.get_json(&consulta_app(&usuario, inicio_ms))?;
@@ -322,56 +496,6 @@ pub(crate) fn linhas_planner(v: &serde_json::Value) -> Result<Vec<LinhaPlanner>,
         .collect())
 }
 
-// ------------------------------------------------------------------ the loop
-
-fn agora_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
-}
-
-fn laco(sessao: std::sync::Arc<Sessao>, ambiente: Ambiente, geracao: u64) {
-    rf_win::toast_post::join_mta();
-    let mut fonte = DataverseFonte { cliente: Cliente::new(sessao), usuario: None, funcionario: None, sem_cotacao: false };
-    let mut estado = ler_estado(ambiente);
-    let mut login_avisado = false;
-    log::info!("betinhos: ciclo iniciado ({})", ambiente.rotulo());
-    loop {
-        if controle().geracao != geracao {
-            break;
-        }
-        let aberto = sistema_aberto();
-        let antes = estado.clone();
-        let r = passo(&mut estado, &mut login_avisado, &mut fonte, aberto, ambiente, agora_ms());
-        {
-            // a `desligar` during the cycle must not be overwritten by its late result
-            let mut c = controle();
-            if c.geracao != geracao {
-                break;
-            }
-            c.situacao = r.situacao.clone();
-        }
-        if estado != antes {
-            gravar_estado(ambiente, &estado);
-        }
-        if !r.avisos.is_empty() {
-            log::info!("betinhos: {} aviso(s) novo(s): {:?}", r.avisos.len(), r.avisos.iter().map(|a| a.id.as_str()).collect::<Vec<_>>());
-        }
-        for aviso in &r.avisos {
-            mostrar(ambiente, &aviso.id, &aviso.titulo, &aviso.corpo, &aviso.destino);
-        }
-        if r.avisar_login {
-            mostrar(ambiente, "betinhos-login", "Betinhos: entre de novo", "O login com a Microsoft expirou. Abra Configurações > Betinhos e entre de novo.", "#/");
-        }
-        let mut esperado = Duration::ZERO;
-        while esperado < INTERVALO {
-            std::thread::sleep(FATIA);
-            esperado += FATIA;
-            if controle().geracao != geracao {
-                return;
-            }
-        }
-    }
-}
-
 // ------------------------------------------------------------------ toast and click
 
 fn mostrar(ambiente: Ambiente, id: &str, titulo: &str, corpo: &str, destino: &str) {
@@ -380,13 +504,17 @@ fn mostrar(ambiente: Ambiente, id: &str, titulo: &str, corpo: &str, destino: &st
     let linhas = [corpo];
     let linhas: &[&str] = if corpo.trim().is_empty() { &[] } else { &linhas };
     let toast = rf_win::toast_post::Toast { tag: &tag, title: titulo, lines: linhas, launch, buttons: &[], stays: false };
-    let r = rf_win::toast_post::show(APP_ID, &toast, move |arg| match url_do_sistema(ambiente, &arg) {
-        Some(url) => {
-            if rf_win::shell::open(std::path::Path::new(&url)).is_err() {
+    let r = rf_win::toast_post::show(APP_ID, &toast, move |arg| {
+        let Some(url) = url_do_sistema(ambiente, &arg) else {
+            log::warn!("betinhos: destino de clique recusado");
+            return;
+        };
+        // not on Windows' activation thread: the shell call goes through the shell thread (`sta::call`)
+        let _ = std::thread::Builder::new().name("betinhos-clique".into()).spawn(move || {
+            if !matches!(rf_win::sta::call(Duration::from_secs(15), move || rf_win::shell::open(Path::new(&url))), Some(Ok(()))) {
                 log::warn!("betinhos: não abriu o Sistema");
             }
-        }
-        None => log::warn!("betinhos: destino de clique recusado"),
+        });
     });
     if let Err(e) = r {
         // notifications off for us, or Windows refused: the next cycle will not repeat it (the id is already marked as warned)
@@ -412,50 +540,56 @@ pub(crate) fn url_do_sistema(ambiente: Ambiente, destino: &str) -> Option<String
 
 // ------------------------------------------------------------------ the Sistema's window
 
-/// Whether a window title is the Sistema's (the installed PWA, or a browser tab titled by the page).
+/// Whether a window title is the Sistema's: `Sistema Betinhos` (the installed app) or `<página> · Sistema Betinhos` (its pages),
+/// alone or followed by what the browser adds (` - Microsoft Edge`, ` — Mozilla Firefox`, a profile name).
 pub(crate) fn titulo_e_do_sistema(titulo: &str) -> bool {
-    titulo.to_lowercase().contains(&TITULO_SISTEMA.to_lowercase())
+    let e_o_sistema = |t: &str| t == TITULO_SISTEMA || t.ends_with(&format!(" · {TITULO_SISTEMA}"));
+    e_o_sistema(titulo) || titulo.char_indices().any(|(i, _)| (titulo[i..].starts_with(" - ") || titulo[i..].starts_with(" — ")) && e_o_sistema(&titulo[..i]))
 }
 
-#[cfg(windows)]
+/// Whether a program (the file name of its exe) is one of the browsers the Sistema runs in.
+pub(crate) fn e_navegador(exe: &str) -> bool {
+    NAVEGADORES.contains(&exe.to_ascii_lowercase().as_str())
+}
+
+/// A visible browser window shows the Sistema. Only the tab in front names the window: with the Sistema in a tab behind another
+/// (or an Edge title like "… e mais 2 páginas") it is not seen, and a notice the Sistema also shows may come twice.
 fn sistema_aberto() -> bool {
     use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, IsWindowVisible};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible};
     use windows::core::BOOL;
 
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        // SAFETY: lparam is the address of the `bool` on the caller's stack, alive during EnumWindows.
+        // SAFETY: lparam is the address of the `Vec` on the caller's stack, alive during EnumWindows.
         unsafe {
             if IsWindowVisible(hwnd).as_bool() {
                 let mut buf = [0u16; 256];
                 let n = GetWindowTextW(hwnd, &mut buf);
                 if n > 0 && titulo_e_do_sistema(&String::from_utf16_lossy(&buf[..n as usize])) {
-                    *(lparam.0 as *mut bool) = true;
-                    return BOOL(0);
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                    (*(lparam.0 as *mut Vec<u32>)).push(pid);
                 }
             }
         }
         BOOL(1)
     }
 
-    let mut achou = false;
-    // SAFETY: `achou` outlives EnumWindows, which calls back on this thread; the callback only reads window titles.
+    let mut pids: Vec<u32> = Vec::new();
+    // SAFETY: `pids` outlives EnumWindows, which calls back on this thread.
     unsafe {
-        let _ = EnumWindows(Some(each), LPARAM(&mut achou as *mut bool as isize));
+        let _ = EnumWindows(Some(each), LPARAM(&mut pids as *mut Vec<u32> as isize));
     }
-    achou
-}
-
-#[cfg(not(windows))]
-fn sistema_aberto() -> bool {
-    false
+    pids.into_iter().any(|pid| {
+        rf_win::tasklist::process_exe_path(pid).is_some_and(|p| p.file_name().is_some_and(|n| e_navegador(&n.to_string_lossy())))
+    })
 }
 
 // ------------------------------------------------------------------ the state file
 
-/// `%APPDATA%\RenanDock\betinhos\<env>.estado`, next to the token (same folder logic as `auth`).
+/// `%APPDATA%\RenanDock\betinhos\<env>.estado`, next to the token.
 fn arquivo_estado(ambiente: Ambiente) -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join("RenanDock").join("betinhos").join(format!("{}.estado", ambiente.chave())))
+    super::arquivo(&format!("{}.estado", ambiente.chave()))
 }
 
 /// The saved state, or the empty one (first load) when there is none or it does not read.
@@ -463,14 +597,16 @@ fn ler_estado(ambiente: Ambiente) -> Estado {
     arquivo_estado(ambiente).and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| Estado::de_texto(&t)).unwrap_or_default()
 }
 
-/// Writes through a temporary file and a rename, so a crash leaves the old state and not half of a new one.
 fn gravar_estado(ambiente: Ambiente, estado: &Estado) {
     let Some(caminho) = arquivo_estado(ambiente) else { return };
-    let Some(pasta) = caminho.parent() else { return };
-    let temporario = caminho.with_extension("estado.tmp");
-    let ok = std::fs::create_dir_all(pasta).and_then(|()| std::fs::write(&temporario, estado.para_texto())).and_then(|()| std::fs::rename(&temporario, &caminho));
-    if let Err(e) = ok {
+    if let Err(e) = super::gravar(&caminho, estado.para_texto().as_bytes()) {
         log::warn!("betinhos: não gravou o estado ({}): {}", ambiente.rotulo(), e.kind());
+    }
+}
+
+fn apagar_estado(ambiente: Ambiente) {
+    if let Some(caminho) = arquivo_estado(ambiente) {
+        let _ = std::fs::remove_file(caminho);
     }
 }
 
@@ -483,17 +619,23 @@ mod tests {
 
     const AGORA: i64 = 1_797_000_000_000;
 
+    const USUARIO: &str = "6f9619ff-8b86-d011-b42d-00c04fc964ff";
+
     struct Falsa {
+        usuario: Result<String, Erro>,
         app: Result<Vec<LinhaApp>, Erro>,
         planner: Result<Vec<LinhaPlanner>, Erro>,
         consultas: Vec<&'static str>,
     }
     impl Falsa {
         fn vazia() -> Falsa {
-            Falsa { app: Ok(Vec::new()), planner: Ok(Vec::new()), consultas: Vec::new() }
+            Falsa { usuario: Ok(USUARIO.into()), app: Ok(Vec::new()), planner: Ok(Vec::new()), consultas: Vec::new() }
         }
     }
     impl Fonte for Falsa {
+        fn usuario(&mut self) -> Result<String, Erro> {
+            self.usuario.clone()
+        }
         fn app(&mut self, _: i64) -> Result<Vec<LinhaApp>, Erro> {
             self.consultas.push("app");
             self.app.clone()
@@ -509,7 +651,7 @@ mod tests {
     }
 
     fn estado_semeado() -> Estado {
-        Estado { marca_app: Some(AGORA - 600_000), marca_planner: Some(AGORA - 600_000), avisados: Vec::new() }
+        Estado { usuario: Some(USUARIO.into()), marca_app: Some(AGORA - 600_000), marca_planner: Some(AGORA - 600_000), ..Estado::default() }
     }
 
     #[test]
@@ -517,12 +659,35 @@ mod tests {
         let mut estado = Estado::default();
         let mut fonte = Falsa::vazia();
         fonte.app = Ok(vec![emergencial("a1", AGORA - 1000)]);
-        let mut avisado = false;
-        let r = passo(&mut estado, &mut avisado, &mut fonte, false, Ambiente::Dev, AGORA);
+        let r = passo(&mut estado, &mut fonte, false, Ambiente::Dev, AGORA);
         assert!(r.avisos.is_empty());
         assert!(fonte.consultas.is_empty());
         assert!(estado.marca_app.is_some() && estado.marca_planner.is_some());
         assert_eq!(r.situacao, Situacao::Conectado { ambiente: Ambiente::Dev });
+        assert_eq!(estado.usuario.as_deref(), Some(USUARIO));
+    }
+
+    #[test]
+    fn sem_usuario_nao_conecta_nem_consulta() {
+        let mut estado = estado_semeado();
+        let mut fonte = Falsa::vazia();
+        fonte.usuario = Err(Erro::SemRede);
+        let r = passo(&mut estado, &mut fonte, false, Ambiente::Prod, AGORA);
+        assert_eq!(r.situacao, Situacao::SemRede);
+        assert!(fonte.consultas.is_empty());
+        assert_eq!(estado, estado_semeado(), "nada avança sem saber de quem é o estado");
+    }
+
+    #[test]
+    fn outro_usuario_comeca_do_zero() {
+        let mut estado = Estado { avisados: vec!["velho".into()], login_avisado: true, ..estado_semeado() };
+        let mut fonte = Falsa::vazia();
+        fonte.usuario = Ok("00000000-0000-0000-0000-000000000002".into());
+        fonte.app = Ok(vec![emergencial("a1", AGORA - 30_000)]);
+        let r = passo(&mut estado, &mut fonte, false, Ambiente::Prod, AGORA);
+        assert!(r.avisos.is_empty() && fonte.consultas.is_empty(), "primeira carga do outro usuário: só semeia");
+        assert_eq!(estado.usuario.as_deref(), Some("00000000-0000-0000-0000-000000000002"));
+        assert!(estado.avisados.is_empty() && !estado.login_avisado);
     }
 
     #[test]
@@ -530,11 +695,10 @@ mod tests {
         let mut estado = estado_semeado();
         let mut fonte = Falsa::vazia();
         fonte.app = Ok(vec![emergencial("a1", AGORA - 30_000)]);
-        let mut avisado = false;
-        let r = passo(&mut estado, &mut avisado, &mut fonte, false, Ambiente::Prod, AGORA);
+        let r = passo(&mut estado, &mut fonte, false, Ambiente::Prod, AGORA);
         assert_eq!(r.avisos.len(), 1);
         assert_eq!(r.avisos[0].id, "a1");
-        let r = passo(&mut estado, &mut avisado, &mut fonte, false, Ambiente::Prod, AGORA + 60_000);
+        let r = passo(&mut estado, &mut fonte, false, Ambiente::Prod, AGORA + 60_000);
         assert!(r.avisos.is_empty(), "a linha continua na consulta, mas já foi avisada");
     }
 
@@ -544,13 +708,12 @@ mod tests {
         let marca = estado.marca_app;
         let mut fonte = Falsa::vazia();
         fonte.app = Ok(vec![emergencial("a1", AGORA - 30_000)]);
-        let mut avisado = false;
-        let r = passo(&mut estado, &mut avisado, &mut fonte, true, Ambiente::Prod, AGORA);
+        let r = passo(&mut estado, &mut fonte, true, Ambiente::Prod, AGORA);
         assert!(r.avisos.is_empty());
         assert!(estado.avisados.contains(&"a1".to_string()));
         assert!(estado.marca_app > marca);
         // closing the Sistema brings nothing old back
-        let r = passo(&mut estado, &mut avisado, &mut fonte, false, Ambiente::Prod, AGORA + 60_000);
+        let r = passo(&mut estado, &mut fonte, false, Ambiente::Prod, AGORA + 60_000);
         assert!(r.avisos.is_empty());
     }
 
@@ -560,27 +723,28 @@ mod tests {
         let antes = estado.clone();
         let mut fonte = Falsa::vazia();
         fonte.app = Err(Erro::LoginExpirado);
-        let mut avisado = false;
-        let r = passo(&mut estado, &mut avisado, &mut fonte, false, Ambiente::Prod, AGORA);
+        let r = passo(&mut estado, &mut fonte, false, Ambiente::Prod, AGORA);
         assert_eq!(r.situacao, Situacao::LoginExpirado);
         assert!(r.avisar_login);
         assert_eq!(estado.marca_app, antes.marca_app, "falha não avança a marca");
-        let r = passo(&mut estado, &mut avisado, &mut fonte, false, Ambiente::Prod, AGORA + 60_000);
+        assert!(estado.login_avisado, "fica no estado gravado");
+        // a restart reads the state back: still warned
+        let mut estado = Estado::de_texto(&estado.para_texto()).unwrap();
+        let r = passo(&mut estado, &mut fonte, false, Ambiente::Prod, AGORA + 60_000);
         assert_eq!(r.situacao, Situacao::LoginExpirado);
-        assert!(!r.avisar_login, "segundo ciclo expirado não repete o toast");
+        assert!(!r.avisar_login, "segundo ciclo expirado (mesmo depois de reiniciar) não repete o toast");
         // signed in again and expired again: warns again
         fonte.app = Ok(Vec::new());
-        passo(&mut estado, &mut avisado, &mut fonte, false, Ambiente::Prod, AGORA + 120_000);
+        passo(&mut estado, &mut fonte, false, Ambiente::Prod, AGORA + 120_000);
         fonte.app = Err(Erro::LoginExpirado);
-        assert!(passo(&mut estado, &mut avisado, &mut fonte, false, Ambiente::Prod, AGORA + 180_000).avisar_login);
+        assert!(passo(&mut estado, &mut fonte, false, Ambiente::Prod, AGORA + 180_000).avisar_login);
     }
 
     #[test]
     fn so_consulta_fonte_com_marca() {
-        let mut estado = Estado { marca_app: Some(AGORA - 600_000), marca_planner: None, avisados: Vec::new() };
+        let mut estado = Estado { marca_planner: None, ..estado_semeado() };
         let mut fonte = Falsa::vazia();
-        let mut avisado = false;
-        passo(&mut estado, &mut avisado, &mut fonte, false, Ambiente::Prod, AGORA);
+        passo(&mut estado, &mut fonte, false, Ambiente::Prod, AGORA);
         assert_eq!(fonte.consultas, vec!["app"]);
     }
 
@@ -636,10 +800,39 @@ mod tests {
     #[test]
     fn titulo_do_sistema() {
         assert!(titulo_e_do_sistema("Sistema Betinhos"));
-        assert!(titulo_e_do_sistema("Planner - Sistema Betinhos - Microsoft Edge"));
-        assert!(titulo_e_do_sistema("sistema betinhos"));
-        assert!(!titulo_e_do_sistema("Betinhos - Excel"));
+        assert!(titulo_e_do_sistema("Planner · Sistema Betinhos"));
+        assert!(titulo_e_do_sistema("Planner · Sistema Betinhos - Microsoft Edge"));
+        assert!(titulo_e_do_sistema("OS-123 - Detalhe · Sistema Betinhos - Pessoal - Microsoft Edge"));
+        assert!(titulo_e_do_sistema("Sistema Betinhos — Mozilla Firefox"));
+        assert!(!titulo_e_do_sistema("Planner - Sistema Betinhos - Microsoft Edge"), "sem o · não é página do Sistema");
+        assert!(!titulo_e_do_sistema("Sistema Betinhos.xlsx - Excel"));
+        assert!(!titulo_e_do_sistema("Notas sobre o Sistema Betinhos - Bloco de Notas"));
+        assert!(!titulo_e_do_sistema("sistema betinhos"));
         assert!(!titulo_e_do_sistema(""));
+    }
+
+    #[test]
+    fn so_navegador_conta() {
+        assert!(e_navegador("msedge.exe") && e_navegador("Chrome.EXE") && e_navegador("firefox.exe") && e_navegador("brave.exe"));
+        assert!(!e_navegador("EXCEL.EXE") && !e_navegador("notepad.exe") && !e_navegador("renandock.exe"));
+    }
+
+    #[test]
+    fn situacao_vai_e_volta_pelo_arquivo() {
+        for s in [
+            Situacao::Desligado,
+            Situacao::Entrando,
+            Situacao::Conectado { ambiente: Ambiente::Prod },
+            Situacao::Conectado { ambiente: Ambiente::Dev },
+            Situacao::LoginExpirado,
+            Situacao::SemRede,
+            Situacao::Erro("HTTP 403".into()),
+        ] {
+            assert_eq!(Situacao::de_texto(&s.para_texto()), Some(s.clone()), "{s:?}");
+        }
+        assert_eq!(Situacao::de_texto(&Situacao::Erro("a\nb".into()).para_texto()), Some(Situacao::Erro("a b".into())));
+        assert_eq!(Situacao::de_texto("conectado hml"), None);
+        assert_eq!(Situacao::de_texto(""), None);
     }
 
     #[test]
