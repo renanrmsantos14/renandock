@@ -61,7 +61,7 @@ fn trocar(novo: Ambiente, cx: &mut App) {
     settings::update(cx, |s| s.betinhos_ambiente = novo.chave().to_string());
 }
 
-pub(crate) fn page(p: &Palette, s: &Settings, _cx: &mut App) -> Vec<AnyElement> {
+pub(crate) fn page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
     let atual = ambiente_de(s);
     let situacao = ciclo::situacao();
     let ajuda = div().pb_1().text_sm().text_color(p.text_secondary).child(t!("Sistema Betinhos'un uyarılarını, Sistem kapalıyken bile zilde gösterir."));

@@ -237,7 +237,7 @@ fn build_page(page: Page, p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyEle
             let waiting = crate::keymap_editor::capturing(cx).as_deref() == Some(crate::dock::notif_hotkey::CAPTURE_ACTION);
             crate::dock_page::notif_page(p, s, Some(waiting))
         }
-        Page::Betinhos => crate::betinhos_page::page(p, s, cx),
+        Page::Betinhos => crate::betinhos_page::page(p, s),
         Page::Layout => layout(p, s, cx),
         Page::Files => files(p, s, cx),
         Page::FileTypes => crate::open_rules_page::page(p, s),

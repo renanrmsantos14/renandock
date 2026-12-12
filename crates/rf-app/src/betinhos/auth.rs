@@ -113,11 +113,6 @@ pub(crate) fn base64url(bytes: &[u8]) -> String {
     s
 }
 
-/// `code_verifier` do PKCE a partir de 32 bytes aleatórios: 43 caracteres de base64url.
-pub(crate) fn pkce_verifier(aleatorio: &[u8; 32]) -> String {
-    base64url(aleatorio)
-}
-
 /// `code_challenge` S256: base64url(SHA-256(verifier)).
 pub(crate) fn pkce_challenge(verifier: &str) -> String {
     base64url(&Sha256::digest(verifier.as_bytes()))
@@ -266,7 +261,7 @@ pub(crate) fn mesmo_state(a: &str, b: &str) -> bool {
 }
 
 /// Tokens recebidos do endpoint `/token`.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) struct Tokens {
     pub acesso: String,
     /// Vem no login e às vezes na renovação (rotação); quando vem, substitui o guardado.
@@ -357,23 +352,18 @@ struct Estado {
     expirada: bool,
 }
 
-/// Sessão do Dataverse de um ambiente: o refresh token (cifrado em disco) e o access token em memória.
-/// Pode ser compartilhada entre threads (`Arc<Sessao>`); a renovação acontece sob a trava.
+/// Sessão do Dataverse de um ambiente: o refresh token (cifrado em disco) e o access token em memória; a renovação acontece
+/// sob a trava.
 pub struct Sessao {
     ambiente: Ambiente,
     estado: Mutex<Estado>,
 }
 
-impl fmt::Debug for Sessao {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Sessao").field("ambiente", &self.ambiente).field("tokens", &"***").finish()
-    }
-}
-
 /// Login interativo no navegador padrão: devolve o refresh token, que o chamador grava com [`guardar`] se o login ainda valer.
 /// Bloqueia até o login voltar (no máximo 5 min, ou até `cancelado()`): chame numa thread própria.
 pub fn entrar(ambiente: Ambiente, cancelado: &dyn Fn() -> bool) -> Result<String, Erro> {
-    let verifier = pkce_verifier(&aleatorio::<32>()?);
+    // `code_verifier` do PKCE: 32 bytes aleatórios em base64url (43 caracteres)
+    let verifier = base64url(&aleatorio::<32>()?);
     let challenge = pkce_challenge(&verifier);
     let state = base64url(&aleatorio::<16>()?);
 
@@ -657,7 +647,7 @@ mod tests {
 
     #[test]
     fn pkce_bate_com_o_vetor_da_rfc_7636() {
-        assert_eq!(pkce_verifier(&RFC_BYTES), RFC_VERIFIER);
+        assert_eq!(base64url(&RFC_BYTES), RFC_VERIFIER);
         assert_eq!(pkce_challenge(RFC_VERIFIER), RFC_CHALLENGE);
     }
 

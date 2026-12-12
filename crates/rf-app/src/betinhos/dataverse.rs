@@ -3,31 +3,22 @@
 //! Regra dura: este cliente SÓ faz GET. Não existe (e não deve existir) método que escreva no Dataverse; a feature "categoria
 //! Betinhos" nem marca aviso como lido. O corpo das respostas nunca vai para o log.
 
-use std::sync::Arc;
-
 use super::auth::{Erro, Sessao, agente, classificar_ureq, codificar, codificar_mantendo};
 
 const API: &str = "/api/data/v9.2/";
 
-/// Cliente do Dataverse de uma sessão. Barato de clonar; pode ir para a thread do ciclo.
-#[derive(Clone)]
+/// Cliente do Dataverse de uma sessão.
 pub struct Cliente {
-    sessao: Arc<Sessao>,
+    sessao: Sessao,
     agente: ureq::Agent,
 }
 
-impl std::fmt::Debug for Cliente {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Cliente").field("ambiente", &self.sessao.ambiente()).finish()
-    }
-}
-
 impl Cliente {
-    pub fn new(sessao: Arc<Sessao>) -> Cliente {
+    pub fn new(sessao: Sessao) -> Cliente {
         Cliente { sessao, agente: agente() }
     }
 
-    pub fn sessao(&self) -> &Arc<Sessao> {
+    pub fn sessao(&self) -> &Sessao {
         &self.sessao
     }
 

@@ -15,7 +15,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::auth::{self, Ambiente, Erro, Sessao};
@@ -237,7 +237,7 @@ fn laco() {
         if seguido != Some(agora) {
             // a login, a Sair, a switch or a renewal by someone else: start over from the file
             seguido = Some(agora);
-            ativo = Sessao::carregar(ambiente).map(|s| Ativo { fonte: DataverseFonte::new(Cliente::new(Arc::new(s))), estado: ler_estado(ambiente) });
+            ativo = Sessao::carregar(ambiente).map(|s| Ativo { fonte: DataverseFonte::new(Cliente::new(s)), estado: ler_estado(ambiente) });
             publicar(&mut publicada, if ativo.is_some() { Situacao::Entrando } else { Situacao::Desligado });
             if ativo.is_some() {
                 if let Err(e) = rf_win::toast_post::register_app_id(APP_ID, NOME) {
@@ -264,7 +264,7 @@ fn laco() {
 fn rodar(a: &mut Ativo, ambiente: Ambiente, publicada: &mut Option<Situacao>) {
     let antes = a.estado.clone();
     let r = passo(&mut a.estado, &mut a.fonte, sistema_aberto(), ambiente, agora_ms());
-    let sessao = a.fonte.cliente.sessao().clone();
+    let sessao = a.fonte.cliente.sessao();
     if !sessao.vigente() {
         return;
     }
