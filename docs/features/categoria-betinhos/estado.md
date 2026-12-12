@@ -1,13 +1,13 @@
 # Categoria Betinhos nas notificações
 
 - Nível: 2 (integração nova com o Dataverse, login Microsoft no app, módulo novo; não cabe numa sessão)
-- Etapa: 5 de 7 Construir
-- Próximo passo: tarefas 1 e 2 em paralelo · sozinho
+- Etapa: 6 de 7 Verificar
+- Próximo passo: teste real no notebook pela camada 3 da `verificar-betinhos` · com você
 - Branch e PR: `t3/categoria-betinhos-notificacoes` · ainda não
 - Protótipo: sem protótipo (o aviso usa o cartão que já existe; Configurações ganha só uma seção simples)
 - Go: 12/12/2026 20:00 por Renan (card; 5 tarefas)
 - PROD: não se aplica ao app (release automático no merge da `main`); o Dataverse PROD é só leitura
-- Atualizado: 12/12/2026 20:00
+- Atualizado: 12/12/2026 20:50
 
 Pedido veio da sessão do Sistema Betinhos (notificações desktop, PR #1200 do Betinhos-Sistema, mesclado na `develop`).
 
@@ -25,11 +25,16 @@ Pedido veio da sessão do Sistema Betinhos (notificações desktop, PR #1200 do 
 ## Tarefas e provas
 | # | Tarefa | Depende de | Cenário (ação → resultado) | Prova | Nível | Resultado |
 |---|---|---|---|---|---|---|
-| 1 | Regra pura `crates/rf-app/src/betinhos/regra.rs` portada de `dominio.ts`, com os casos de `dominio.test.ts` (Sonnet) | — | 3, 5, 7 | testes no job `test` do CI | CI | passou (local, `rustc --test`: 31 testes); CI pendente |
-| 2 | Login OAuth PKCE + token DPAPI + cliente Dataverse só GET (`betinhos/auth.rs`, `dataverse.rs`) (Opus, segurança) | — | 4 | `check-windows.sh` + testes de URL e parsing no CI; login real no notebook | CI / notebook | pendente |
-| 3 | Ciclo de 60 s, AUMID "Betinhos" em `toast_post.rs`, clique, silêncio com o Sistema aberto, estado em arquivo (Sonnet) | 1, 2 | 1, 2, 6 | testes no CI + `ui-proof.yml` com aviso de mentira (print do grupo Betinhos); teste do Ferry sem regressão | CI | pendente |
-| 4 | Configurações > Betinhos: ambiente, Entrar/Sair, linha de estado (tela: emil-design-eng) (Sonnet) | 2, 3 | 4 | print no `ui-proof.yml` | CI | pendente |
-| 5 | `verificar-betinhos` (skill) e roteiro do teste real no notebook com DEV | 1–4 | 1–7 | notebook com login | notebook | pendente |
+| 1 | Regra pura `crates/rf-app/src/betinhos/regra.rs` portada de `dominio.ts`, com os casos de `dominio.test.ts` (Sonnet) | — | 3, 5, 7 | testes no job `test` do CI | CI | passou (local `rustc --test` 32 testes; CI run 49041728288 verde) |
+| 2 | Login OAuth PKCE + token DPAPI + cliente Dataverse só GET (`betinhos/auth.rs`, `dataverse.rs`) (Opus, segurança) | — | 4 | `check-windows.sh` + testes de URL e parsing no CI; login real no notebook | CI / notebook | CI verde; login real não provado (notebook) |
+| 3 | Ciclo de 60 s, AUMID "Betinhos" em `toast_post.rs`, clique, silêncio com o Sistema aberto, estado em arquivo (Sonnet) | 1, 2 | 1, 2, 6 | testes no CI + `ui-proof.yml` com aviso de mentira (print do grupo Betinhos); teste do Ferry sem regressão | CI | CI verde; toast real e clique não provados (notebook) |
+| 4 | Configurações > Betinhos: ambiente, Entrar/Sair, linha de estado (tela: emil-design-eng) (Sonnet) | 2, 3 | 4 | print no `ui-proof.yml` | CI | passou (print em `prints/depois-configuracoes-betinhos.png`) |
+| 5 | `verificar-betinhos` (skill) e roteiro do teste real no notebook com DEV | 1–4 | 1–7 | notebook com login | notebook | skill criada; roteiro no notebook pendente |
+
+## Revisão
+- Opus (adversarial): 1 alto (ciclo morria com o processo principal) e 4 médios, todos corrigidos (`e14fb93d`).
+- Simplificação: 2 passadas (`5d1881cb`, `318e48ca`).
+- code-review high: 7 nits; corrigido o da tag repetida entre apps (`2e5c597b`); os outros 6 (fluxo de login e socket) ficam para o notebook.
 
 ## Ações críticas (só nível 3)
 | # | Ação | Alvo real (ambiente, tabela, registros) | Simulação | Backup conferido | Plano de volta | Executada em |
