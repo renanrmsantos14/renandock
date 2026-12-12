@@ -12,6 +12,7 @@ mod bench_view;
 mod brand;
 mod settings_transfer;
 mod donate;
+mod betinhos;
 mod ferry;
 mod addons;
 mod addons_page;
