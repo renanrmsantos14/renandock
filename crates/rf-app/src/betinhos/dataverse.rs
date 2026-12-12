@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use super::auth::{Erro, Sessao, agente, classificar_ureq, codificar_mantendo};
+use super::auth::{Erro, Sessao, agente, classificar_ureq, codificar, codificar_mantendo};
 
 const API: &str = "/api/data/v9.2/";
 
@@ -102,7 +102,7 @@ pub(crate) fn montar_url(org: &str, caminho_com_query: &str) -> String {
                 Some((k, v)) => {
                     url.push_str(&codificar_mantendo(k, b"$@"));
                     url.push('=');
-                    url.push_str(&codificar_mantendo(v, b""));
+                    url.push_str(&codificar(v));
                 }
                 None => url.push_str(&codificar_mantendo(par, b"$@")),
             }

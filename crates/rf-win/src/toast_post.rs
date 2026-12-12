@@ -83,15 +83,9 @@ pub fn show(app_id: &str, toast: &Toast, on_activate: impl Fn(String) + Send + S
 }
 
 /// Registers an AppUserModelID of ours in `HKCU\Software\Classes\AppUserModelId\<app_id>` with the name Windows shows for it
-/// (the notification list, Settings > Notifications): toasts posted under it need no Start menu shortcut. Idempotent. `icon` is
-/// the path of an image file, left out when there is none.
-pub fn register_app_id(app_id: &str, display_name: &str, icon: Option<&str>) -> windows::core::Result<()> {
-    let key = windows_registry::CURRENT_USER.create(format!(r"Software\Classes\AppUserModelId\{app_id}"))?;
-    key.set_string("DisplayName", display_name)?;
-    if let Some(icon) = icon {
-        key.set_string("IconUri", icon)?;
-    }
-    Ok(())
+/// (the notification list, Settings > Notifications): toasts posted under it need no Start menu shortcut. Idempotent.
+pub fn register_app_id(app_id: &str, display_name: &str) -> windows::core::Result<()> {
+    windows_registry::CURRENT_USER.create(format!(r"Software\Classes\AppUserModelId\{app_id}"))?.set_string("DisplayName", display_name)
 }
 
 /// Takes back [`register_app_id`] (the key and its name). One that is not there is no error.

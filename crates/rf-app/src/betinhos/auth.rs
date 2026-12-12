@@ -31,9 +31,8 @@ const FOLGA: Duration = Duration::from_secs(120);
 const ENTROPIA: &[u8] = b"RenanDock.Betinhos.refresh";
 
 /// Ambiente do Dataverse. PROD é o padrão (só leitura); DEV é para teste.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ambiente {
-    #[default]
     Prod,
     Dev,
 }
@@ -94,8 +93,6 @@ impl fmt::Display for Erro {
         }
     }
 }
-
-impl std::error::Error for Erro {}
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Funções puras
@@ -384,7 +381,8 @@ pub fn entrar(ambiente: Ambiente, cancelado: &dyn Fn() -> bool) -> Result<String
     let porta = ouvinte.local_addr().map_err(|_| Erro::Login("porta local indisponível".into()))?.port();
     let redirect = format!("http://localhost:{porta}");
 
-    abrir_navegador(&url_autorizacao(ambiente, &redirect, &challenge, &state))?;
+    rf_win::shell::open(std::path::Path::new(&url_autorizacao(ambiente, &redirect, &challenge, &state)))
+        .map_err(|_| Erro::Login("não abriu o navegador".into()))?;
     log::info!("betinhos: login aberto no navegador ({})", ambiente.rotulo());
 
     let code = esperar_volta(&ouvinte, &state, cancelado)?;
@@ -601,10 +599,9 @@ pub fn guardar(ambiente: Ambiente, refresh: &str) -> Result<(), Erro> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Windows: aleatoriedade, DPAPI, navegador
+// Windows: aleatoriedade e DPAPI
 // ---------------------------------------------------------------------------------------------------------------------------
 
-#[cfg(windows)]
 fn aleatorio<const N: usize>() -> Result<[u8; N], Erro> {
     use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
     let mut b = [0u8; N];
@@ -612,7 +609,6 @@ fn aleatorio<const N: usize>() -> Result<[u8; N], Erro> {
     if st.is_ok() { Ok(b) } else { Err(Erro::Login("gerador aleatório do Windows falhou".into())) }
 }
 
-#[cfg(windows)]
 fn dpapi(entrada: &[u8], cifrar: bool) -> Result<Vec<u8>, Erro> {
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
@@ -639,38 +635,12 @@ fn dpapi(entrada: &[u8], cifrar: bool) -> Result<Vec<u8>, Erro> {
     }
 }
 
-#[cfg(windows)]
 fn proteger(claro: &[u8]) -> Result<Vec<u8>, Erro> {
     dpapi(claro, true)
 }
 
-#[cfg(windows)]
 fn desproteger(cifrado: &[u8]) -> Result<Vec<u8>, Erro> {
     dpapi(cifrado, false)
-}
-
-/// Abre a URL no navegador padrão pelo shell (sem janela de terminal).
-#[cfg(windows)]
-fn abrir_navegador(url: &str) -> Result<(), Erro> {
-    rf_win::shell::open(std::path::Path::new(url)).map_err(|_| Erro::Login("não abriu o navegador".into()))
-}
-
-// Fora do Windows (só para os testes das funções puras numa máquina Linux): sem DPAPI, sem login.
-#[cfg(not(windows))]
-fn aleatorio<const N: usize>() -> Result<[u8; N], Erro> {
-    Err(Erro::Login("só no Windows".into()))
-}
-#[cfg(not(windows))]
-fn proteger(_: &[u8]) -> Result<Vec<u8>, Erro> {
-    Err(Erro::Resposta("DPAPI só no Windows".into()))
-}
-#[cfg(not(windows))]
-fn desproteger(_: &[u8]) -> Result<Vec<u8>, Erro> {
-    Err(Erro::Resposta("DPAPI só no Windows".into()))
-}
-#[cfg(not(windows))]
-fn abrir_navegador(_: &str) -> Result<(), Erro> {
-    Err(Erro::Login("só no Windows".into()))
 }
 
 #[cfg(test)]
@@ -740,7 +710,6 @@ mod tests {
 
     #[test]
     fn ambientes() {
-        assert_eq!(Ambiente::default(), Ambiente::Prod);
         assert_eq!(Ambiente::Prod.url(), "https://orgf261ae8e.crm2.dynamics.com");
         assert_eq!(Ambiente::Dev.url(), "https://org23b93544.crm2.dynamics.com");
         assert_eq!(Ambiente::Prod.escopo(), "https://orgf261ae8e.crm2.dynamics.com/user_impersonation offline_access openid");

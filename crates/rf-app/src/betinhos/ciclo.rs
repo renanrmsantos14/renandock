@@ -67,7 +67,7 @@ impl Situacao {
             Situacao::Conectado { ambiente } => format!("conectado {}", ambiente.chave()),
             Situacao::LoginExpirado => "login_expirado".into(),
             Situacao::SemRede => "sem_rede".into(),
-            Situacao::Erro(m) => format!("erro {}", m.replace(['\n', '\r'], " ")),
+            Situacao::Erro(m) => format!("erro {m}"),
         }
     }
 
@@ -240,7 +240,7 @@ fn laco() {
             ativo = Sessao::carregar(ambiente).map(|s| Ativo { fonte: DataverseFonte::new(Cliente::new(Arc::new(s))), estado: ler_estado(ambiente) });
             publicar(&mut publicada, if ativo.is_some() { Situacao::Entrando } else { Situacao::Desligado });
             if ativo.is_some() {
-                if let Err(e) = rf_win::toast_post::register_app_id(APP_ID, NOME, None) {
+                if let Err(e) = rf_win::toast_post::register_app_id(APP_ID, NOME) {
                     log::warn!("betinhos: não registrou o AppUserModelID ({e})");
                 }
                 log::info!("betinhos: ciclo seguindo {}", ambiente.rotulo());
@@ -830,7 +830,6 @@ mod tests {
         ] {
             assert_eq!(Situacao::de_texto(&s.para_texto()), Some(s.clone()), "{s:?}");
         }
-        assert_eq!(Situacao::de_texto(&Situacao::Erro("a\nb".into()).para_texto()), Some(Situacao::Erro("a b".into())));
         assert_eq!(Situacao::de_texto("conectado hml"), None);
         assert_eq!(Situacao::de_texto(""), None);
     }
