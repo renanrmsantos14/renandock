@@ -25,7 +25,7 @@ Pedido veio da sessão do Sistema Betinhos (notificações desktop, PR #1200 do 
 ## Tarefas e provas
 | # | Tarefa | Depende de | Cenário (ação → resultado) | Prova | Nível | Resultado |
 |---|---|---|---|---|---|---|
-| 1 | Regra pura `crates/rf-app/src/betinhos/regra.rs` portada de `dominio.ts`, com os casos de `dominio.test.ts` (Sonnet) | — | 3, 5, 7 | testes no job `test` do CI | CI | pendente |
+| 1 | Regra pura `crates/rf-app/src/betinhos/regra.rs` portada de `dominio.ts`, com os casos de `dominio.test.ts` (Sonnet) | — | 3, 5, 7 | testes no job `test` do CI | CI | passou (local, `rustc --test`: 31 testes); CI pendente |
 | 2 | Login OAuth PKCE + token DPAPI + cliente Dataverse só GET (`betinhos/auth.rs`, `dataverse.rs`) (Opus, segurança) | — | 4 | `check-windows.sh` + testes de URL e parsing no CI; login real no notebook | CI / notebook | pendente |
 | 3 | Ciclo de 60 s, AUMID "Betinhos" em `toast_post.rs`, clique, silêncio com o Sistema aberto, estado em arquivo (Sonnet) | 1, 2 | 1, 2, 6 | testes no CI + `ui-proof.yml` com aviso de mentira (print do grupo Betinhos); teste do Ferry sem regressão | CI | pendente |
 | 4 | Configurações > Betinhos: ambiente, Entrar/Sair, linha de estado (tela: emil-design-eng) (Sonnet) | 2, 3 | 4 | print no `ui-proof.yml` | CI | pendente |
