@@ -76,17 +76,27 @@ fn gate_ms() -> u64 {
 /// forward. The shell call is made on the shell thread (`rf_win::sta`), not on a thread of our own: a worker that calls the shell
 /// becomes an apartment that never pumps, which that module's comment says the shell does not survive. The gate is opened from the
 /// same job when the call returns, so it stays shut for as long as the call is held (an elevation prompt waiting for an answer).
-pub fn open_task_manager() {
+///
+/// With "HyperTask in place of Task Manager" on and the add-on installed (`crate::hypertask`), HyperTask is started instead, behind
+/// the same gate; if it cannot be started, Windows' Task Manager is, as if the setting were off.
+pub fn open_task_manager(cx: &gpui_kit::App) {
     let go = TASK_MANAGER.lock().map(|mut g| g.begin(gate_ms())).unwrap_or(false);
     if !go {
         return;
     }
-    rf_win::sta::run(|_| {
-        match rf_win::dock::launch::start(&rf_win::dock::taskmgr::launch()) {
-            Ok(()) => {}
-            // the user said no at the prompt Task Manager's manifest asked for: an answer, not a fault
-            Err(e) if rf_win::dock::taskmgr::was_cancelled(&e) => log::debug!("dock: Task Manager was not started: the prompt was declined"),
-            Err(e) => log::warn!("dock: cannot start Task Manager: {e:#}"),
+    let hypertask = cx.try_global::<crate::settings::Settings>().and_then(crate::hypertask::wanted);
+    rf_win::sta::run(move |_| {
+        // (the add-on's folder is read here, off the UI thread)
+        let started = hypertask.and_then(crate::hypertask::task_manager_command).is_some_and(|mut cmd| {
+            cmd.spawn().map_err(|e| log::warn!("dock: cannot start HyperTask, starting Windows' Task Manager: {e}")).is_ok()
+        });
+        if !started {
+            match rf_win::dock::launch::start(&rf_win::dock::taskmgr::launch()) {
+                Ok(()) => {}
+                // the user said no at the prompt Task Manager's manifest asked for: an answer, not a fault
+                Err(e) if rf_win::dock::taskmgr::was_cancelled(&e) => log::debug!("dock: Task Manager was not started: the prompt was declined"),
+                Err(e) => log::warn!("dock: cannot start Task Manager: {e:#}"),
+            }
         }
         if let Ok(mut g) = TASK_MANAGER.lock() {
             g.finished(gate_ms());
@@ -174,7 +184,7 @@ mod tests {
     #[test]
     fn task_manager_is_started_on_the_shell_thread_and_not_on_a_thread_of_our_own() {
         let src = include_str!("actions.rs");
-        let body = src.split("pub fn open_task_manager()").nth(1).and_then(|rest| rest.split("\n}").next()).expect("the function is there");
+        let body = src.split("pub fn open_task_manager(").nth(1).and_then(|rest| rest.split("\n}").next()).expect("the function is there");
         assert!(body.contains("rf_win::sta::run("), "the shell call belongs on the shell thread");
         assert!(!body.contains("thread::spawn"), "a worker that calls the shell becomes an apartment that never pumps");
     }

@@ -809,7 +809,7 @@ impl StartView {
             }
             Act::TerminalAdmin => self.launch_app_as_admin(AppEntry { name: "Terminal".to_string(), id: "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".to_string() }, cx),
             Act::TaskManager => {
-                super::actions::open_task_manager();
+                super::actions::open_task_manager(cx);
                 self.finish(cx);
             }
             Act::OwnSettings => {

@@ -1436,6 +1436,9 @@ pub struct Settings {
     pub hd_downloads: String,
     /// Files from a trusted device are taken without asking, into the folder above (on).
     pub ferry_auto_accept_trusted: bool,
+    /// The dock's "Task Manager" starts HyperTask (the add-on) in place of Windows' Task Manager; only while the add-on is installed
+    /// (`hypertask.rs`). Off by default.
+    pub hypertask_for_task_manager: bool,
 }
 
 /// Settings -> General: closing the window's only tab.
@@ -1766,6 +1769,7 @@ impl Default for Settings {
             ferry_inbox: String::new(),
             hd_downloads: String::new(),
             ferry_auto_accept_trusted: true,
+            hypertask_for_task_manager: false,
         }
     }
 }

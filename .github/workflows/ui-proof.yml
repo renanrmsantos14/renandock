@@ -65,7 +65,8 @@ jobs:
             echo "$changed" | grep -qE 'dock/notif|dock/banner_life|dock/popup_win|rf-win/src/toasts/|dock_page\.rs|settings_view\.rs|locales/|ui-proof/notificacoes' && list="$list notificacoes"
             echo "$changed" | grep -qE 'src/look/|rf-win/src/look/|workspace\.rs|archive_view\.rs|ui-proof/directlook' && list="$list directlook"
             echo "$changed" | grep -qE 'dock/start|dock/panel|dock/grow|rf-win/src/dock/start|quick_search|calc\.rs|ui-proof/menu-iniciar' && list="$list menu-iniciar"
-            echo "$changed" | grep -qE 'ui-proof/common|workflows/ui-proof\.yml' && list="notificacoes directlook menu-iniciar"
+            echo "$changed" | grep -qE 'addons|hypertask|dock/actions|dock/island_menu|ui-proof/addons' && list="$list addons"
+            echo "$changed" | grep -qE 'ui-proof/common|workflows/ui-proof\.yml' && list="notificacoes directlook menu-iniciar addons"
           fi
           list=$(echo $list | tr ' ' '\n' | sort -u | tr '\n' ' ')
           echo "cenários: ${list:-nenhum}"

@@ -525,7 +525,7 @@ impl MenuView {
             return;
         }
         match row {
-            Row::TaskManager => super::actions::open_task_manager(),
+            Row::TaskManager => super::actions::open_task_manager(cx),
             Row::ShowDesktop => {
                 // (after the menu is away: it is in front now, and the windows are counted as they are when it is gone)
                 cx.spawn(async move |_, cx| {

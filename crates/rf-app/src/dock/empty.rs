@@ -1,7 +1,8 @@
 //! The boxes of the islands' controls, in dock units from the island's glass corner, and what a right click on the island's empty glass
 //! does. The decision is `rf_win::dock::empty_spot`; this file knows where the controls of each island are (from the numbers the views
 //! are built from, `plan.rs` and the tray strip's) so that a right click on the logo, the field, a symbol, the clock, the bell, a tray
-//! icon or a dock icon is theirs and a right click on any other glass starts Windows' Task Manager (`actions::open_task_manager`).
+//! icon or a dock icon is theirs and a right click on any other glass starts Windows' Task Manager, or HyperTask when the user chose
+//! it (`actions::open_task_manager`).
 //!
 //! The weather and the thin separators are drawn but are not controls: a right click on them is a right click on the glass. The running
 //! mark under an icon is part of the icon (the user sees it as the icon's): a right click on it is the icon's, see [`IconBox`].

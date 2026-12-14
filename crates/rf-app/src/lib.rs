@@ -16,6 +16,7 @@ mod ferry;
 mod addons;
 mod addons_page;
 mod hyperdownload;
+mod hypertask;
 mod hd_history;
 mod downloads_view;
 mod archive_view;

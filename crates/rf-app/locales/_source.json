@@ -15543,5 +15543,23 @@
   "key": "Bildirimin düğmelerini gizle",
   "tr": "Bildirimin düğmelerini gizle",
   "en": "Hide the notification's buttons"
+ },
+ {
+  "id": "821d96c6",
+  "key": "Görev yöneticisi: işlemler, performans grafikleri ve hizmetler; RenanDock'ın temasıyla açılır",
+  "tr": "Görev yöneticisi: işlemler, performans grafikleri ve hizmetler; RenanDock'ın temasıyla açılır",
+  "en": "Task manager: processes, performance charts and services; opens in RenanDock's theme"
+ },
+ {
+  "id": "a8cbd42f",
+  "key": "Windows Görev Yöneticisi yerine HyperTask'ı aç",
+  "tr": "Windows Görev Yöneticisi yerine HyperTask'ı aç",
+  "en": "Open HyperTask instead of Windows' Task Manager"
+ },
+ {
+  "id": "d6071e10",
+  "key": "Dock'taki \"Görev Yöneticisi\" HyperTask'ı açar. Windows'un Görev Yöneticisi ve Ctrl+Shift+Esc değişmez.",
+  "tr": "Dock'taki \"Görev Yöneticisi\" HyperTask'ı açar. Windows'un Görev Yöneticisi ve Ctrl+Shift+Esc değişmez.",
+  "en": "The dock's \"Task Manager\" opens HyperTask. Windows' Task Manager and Ctrl+Shift+Esc stay as they are."
  }
 ]
