@@ -11,7 +11,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::addons::{self, AddonInfo, Manifest};
-use crate::settings_view::{button, card, section};
+use crate::settings_view::{button, card, section, sw};
 use crate::t;
 use crate::theme::Palette;
 
@@ -62,6 +62,7 @@ fn load(cx: &mut App) {
 fn description(id: &str) -> Option<&'static str> {
     match id {
         "hyperdownload" => Some(t!("İndirme yöneticisi: bir dosyayı birçok bağlantıyla birden indirir, duraklatılıp kaldığı yerden sürdürülür; torrent ve magnet bağlantılarını da indirir")),
+        "hypertask" => Some(t!("Görev yöneticisi: işlemler, performans grafikleri ve hizmetler; RenanDock'ın temasıyla açılır")),
         _ => None,
     }
 }
@@ -178,6 +179,19 @@ fn download_folder_card(p: &Palette, cx: &mut App) -> AnyElement {
     )
 }
 
+/// HyperTask in place of Windows' Task Manager for what the dock offers as "Task Manager" (`hypertask.rs`). Shown only while the
+/// add-on is installed; removing the add-on brings Windows' Task Manager back whatever this says.
+fn task_manager_card(p: &Palette, cx: &mut App) -> AnyElement {
+    let on = cx.global::<crate::settings::Settings>().hypertask_for_task_manager;
+    card(
+        p,
+        L::Activity,
+        t!("Windows Görev Yöneticisi yerine HyperTask'ı aç"),
+        Some(t!("Dock'taki \"Görev Yöneticisi\" HyperTask'ı açar. Windows'un Görev Yöneticisi ve Ctrl+Shift+Esc değişmez.")),
+        sw("hypertask-for-task-manager", p, on, |s, v| s.hypertask_for_task_manager = v),
+    )
+}
+
 pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     if state(cx).manifest.is_none() {
         load(cx);
@@ -270,6 +284,9 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         out.push(card(p, L::Download, &info.name, Some(&desc), control));
         if id == crate::hyperdownload::ID && have.is_some() {
             out.push(download_folder_card(p, cx));
+        }
+        if id == crate::hypertask::ID && have.is_some() {
+            out.push(task_manager_card(p, cx));
         }
         let source = info.source.clone();
         if !source.is_empty() {
