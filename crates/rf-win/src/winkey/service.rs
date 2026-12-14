@@ -169,6 +169,8 @@ pub struct KeyService<F: KeyFeed> {
     combos: bool,
     /// Win+E alone is wanted (see `set_win_e`).
     win_e: bool,
+    /// Ctrl+Shift+Esc is wanted (see `set_task_manager`).
+    task_manager: bool,
     /// Win+1 .. Win+9 are wanted (see `set_digits`).
     digits: bool,
     mask_failures_logged: u32,
@@ -208,6 +210,7 @@ impl<F: KeyFeed> KeyService<F> {
             gave_up_at: None,
             combos: false,
             win_e: false,
+            task_manager: false,
             digits: false,
             mask_failures_logged: 0,
             chord_strikes: 0,
@@ -245,7 +248,7 @@ impl<F: KeyFeed> KeyService<F> {
     /// removes everything when both are off. An error is a hook that could not be installed; the service keeps trying at its beats
     /// (within the limits above) as long as a setting is on.
     pub fn set_wanted(&mut self, win_key: bool, own_switcher: bool) -> anyhow::Result<()> {
-        if !win_key && !own_switcher && !self.win_e {
+        if !win_key && !own_switcher && !self.win_e && !self.task_manager {
             self.stop_because("both settings are off");
             return Ok(());
         }
@@ -262,6 +265,7 @@ impl<F: KeyFeed> KeyService<F> {
             shared.set_wanted(win_key, own_switcher);
             shared.set_combos(self.combos);
             shared.set_win_e(self.win_e);
+            shared.set_task_manager(self.task_manager);
             shared.set_digits(self.digits);
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let dispatcher = spawn_dispatcher(shared.clone(), stop.clone(), self.deliver.clone());
@@ -300,6 +304,13 @@ impl<F: KeyFeed> KeyService<F> {
         self.win_e = on;
         if let Some(r) = &self.running {
             r.shared.set_win_e(on);
+        }
+    }
+
+    pub fn set_task_manager(&mut self, on: bool) {
+        self.task_manager = on;
+        if let Some(r) = &self.running {
+            r.shared.set_task_manager(on);
         }
     }
 

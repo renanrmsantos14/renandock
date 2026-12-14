@@ -62,6 +62,12 @@ pub fn combos_wanted(win_key: bool, mode: Option<ShellMode>) -> bool {
     win_key && mode == Some(ShellMode::Shell)
 }
 
+/// Whether Ctrl+Shift+Esc is the dock's: the dock runs and its "Task Manager" is HyperTask (`hypertask_for_task_manager`). Whether the
+/// add-on is still installed is not asked here: a press with it gone opens Windows' own (`dock::actions::open_task_manager`).
+pub fn task_manager_wanted(s: &Settings) -> bool {
+    s.dock_enabled && s.hypertask_for_task_manager
+}
+
 /// The one line the host writes when the layer is ready (or its state changed): what each key now does. Never names a key code.
 pub fn ready_line(win_key: bool, own_switcher: bool, combos: bool, log_only: bool) -> String {
     let mut parts: Vec<&str> = Vec::new();
@@ -97,6 +103,8 @@ pub trait Actions {
     fn show_desktop(&mut self);
     /// Win+Shift+S: our screen snip.
     fn start_snip(&mut self);
+    /// Ctrl+Shift+Esc: the task manager the dock offers (`dock::actions::open_task_manager`).
+    fn open_task_manager(&mut self);
     /// Win+1 .. Win+9: the dock's n-th app (0-based), as a click on its icon.
     fn dock_app(&mut self, n: u8);
     /// An effect of the chord, for the open switcher.
@@ -180,6 +188,14 @@ pub fn handle(p: Posted, log_only: bool, shared: &Shared, a: &mut dyn Actions) {
             } else {
                 a.start_snip();
                 a.log("win+shift+s: screen snip started");
+            }
+        }
+        Posted::TaskManager => {
+            if log_only {
+                a.log("ctrl+shift+esc: would open the task manager (log only)");
+            } else {
+                a.open_task_manager();
+                a.log("ctrl+shift+esc: the dock's task manager");
             }
         }
         Posted::Lost => {
@@ -272,6 +288,10 @@ impl Actions for GpuiActions<'_> {
 
     fn start_snip(&mut self) {
         crate::snip::start(self.cx);
+    }
+
+    fn open_task_manager(&mut self) {
+        crate::dock::actions::open_task_manager(self.cx);
     }
 
     fn dock_app(&mut self, n: u8) {
@@ -396,7 +416,8 @@ fn apply(cx: &mut App, role: Role) {
     };
     let dock_enabled = dock_in_charge(role, cx.try_global::<Settings>().is_some_and(|s| s.dock_enabled), DOCK_ANSWERS.load(std::sync::atomic::Ordering::Relaxed));
     let win_e = win_e_wanted(role, rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES), dock_enabled);
-    if !win && !alt && !win_e {
+    let task_manager = role == Role::Dock && cx.try_global::<Settings>().is_some_and(task_manager_wanted);
+    if !win && !alt && !win_e && !task_manager {
         stop_because(cx, "both settings are off");
         if role == Role::Dock {
             note_hook(win, alt, true);
@@ -410,6 +431,7 @@ fn apply(cx: &mut App, role: Role) {
     let host = cx.global_mut::<KeysHost>();
     host.service.set_combos(combos);
     host.service.set_win_e(win_e);
+    host.service.set_task_manager(task_manager);
     // (the dock stands in for Windows' taskbar, whose Win+1 .. Win+9 then do nothing: issue 91, beside Explorer too)
     host.service.set_digits(role == Role::Dock && win && dock_enabled);
     match host.service.set_wanted(win, alt) {
@@ -420,6 +442,9 @@ fn apply(cx: &mut App, role: Role) {
                 // (with Win+E taken for the default file manager, only the other two chords are left to Explorer)
                 line = line.replace("Win+E, Win+D and Win+Shift+S are left to Explorer", "Win+D and Win+Shift+S are left to Explorer");
                 line = if win || alt { format!("{line}; Win+E opens renandock (the default file manager)") } else { "keys: ready - Win+E opens renandock (the default file manager)".to_string() };
+            }
+            if task_manager {
+                line = if win || alt || win_e { format!("{line}; Ctrl+Shift+Esc opens the dock's task manager") } else { "keys: ready - Ctrl+Shift+Esc opens the dock's task manager".to_string() };
             }
             if line != host.last_ready {
                 log::info!("{line}");
@@ -531,7 +556,7 @@ mod win_e_tests {
 #[cfg(test)]
 mod tests {
     // (explicit names: `super::*` would bring in the toolkit's own `test` attribute, which replaces the standard one)
-    use super::{Actions, Settings, combos_wanted, handle, is_windows_start, log_only_from, ready_line, wanted};
+    use super::{Actions, Settings, combos_wanted, handle, is_windows_start, log_only_from, ready_line, task_manager_wanted, wanted};
     use rf_win::switcher::chord::{Effect, Scope};
     use rf_win::winkey::fakes::FakeCanary;
     use rf_win::winkey::{Deliver, KeyService, Posted, Shared};
@@ -557,6 +582,7 @@ mod tests {
         files: u32,
         desktops: u32,
         snips: u32,
+        task_managers: u32,
         apps: Vec<u8>,
     }
 
@@ -584,6 +610,9 @@ mod tests {
         }
         fn start_snip(&mut self) {
             self.snips += 1;
+        }
+        fn open_task_manager(&mut self) {
+            self.task_managers += 1;
         }
         fn apply(&mut self, effect: Effect) {
             self.applied.push(effect);
@@ -803,6 +832,23 @@ mod tests {
         handle(Posted::WinCombo(rf_win::winkey::Combo::Desktop), false, &shared(), &mut f);
         assert_eq!((f.files, f.desktops), (1, 1));
         assert_eq!(f.lines, vec!["win+e: opened a file window", "win+d: show desktop toggled"]);
+    }
+
+    #[test]
+    fn ctrl_shift_esc_opens_the_docks_task_manager_and_in_log_only_mode_nothing() {
+        let mut f = Fake::default();
+        handle(Posted::TaskManager, false, &shared(), &mut f);
+        handle(Posted::TaskManager, true, &shared(), &mut f);
+        assert_eq!(f.task_managers, 1);
+        assert_eq!(f.lines, vec!["ctrl+shift+esc: the dock's task manager", "ctrl+shift+esc: would open the task manager (log only)"]);
+    }
+
+    #[test]
+    fn ctrl_shift_esc_is_the_docks_only_with_the_dock_on_and_hypertask_as_its_task_manager() {
+        let s = |t: &str| Settings::parse_lenient_pub(t).unwrap();
+        assert!(task_manager_wanted(&s("dock_enabled = true\nhypertask_for_task_manager = true\n")));
+        assert!(!task_manager_wanted(&s("dock_enabled = true\n")), "off by default");
+        assert!(!task_manager_wanted(&s("dock_enabled = false\nhypertask_for_task_manager = true\n")), "no dock: Windows' own");
     }
 
     #[test]

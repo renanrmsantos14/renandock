@@ -2573,5 +2573,5 @@
  "c9361458": "Ocultar os botões da notificação",
  "821d96c6": "Gerenciador de tarefas: processos, gráficos de desempenho e serviços; abre com o tema do RenanDock",
  "a8cbd42f": "Abrir HyperTask em vez do Gerenciador de Tarefas do Windows",
- "d6071e10": "O \"Gerenciador de Tarefas\" do dock abre o HyperTask. O Gerenciador de Tarefas do Windows e o Ctrl+Shift+Esc continuam como estão."
+ "ba8b9234": "O \"Gerenciador de Tarefas\" do dock e o Ctrl+Shift+Esc abrem o HyperTask enquanto o dock está aberto. O Gerenciador de Tarefas do Windows continua como está."
 }
