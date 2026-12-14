@@ -91,6 +91,8 @@ pub struct Shared {
     /// Win+E alone is ours, beside Explorer too: renandock is the default file manager, and Windows' newer Win+E starts Explorer
     /// directly without asking the registry (issue 44). The Windows key itself is left to Windows.
     win_e_on: AtomicBool,
+    /// Ctrl+Shift+Esc is ours: the dock opens the HyperTask add-on in place of Windows' Task Manager (setting `hypertask_for_task_manager`).
+    task_manager_on: AtomicBool,
     /// Win+1 .. Win+9 are ours: the dock runs and stands in for Windows' taskbar, beside Explorer too (issue 91).
     digits_on: AtomicBool,
     log_only: AtomicBool,
@@ -124,6 +126,7 @@ impl Shared {
             alt_on: AtomicBool::new(false),
             combos_on: AtomicBool::new(false),
             win_e_on: AtomicBool::new(false),
+            task_manager_on: AtomicBool::new(false),
             digits_on: AtomicBool::new(false),
             log_only: AtomicBool::new(log_only),
             fullscreen: AtomicBool::new(false),
@@ -158,6 +161,11 @@ impl Shared {
     /// Win+E alone is to be taken ([`Shared::win_e_on`]); it needs no other switch.
     pub fn set_win_e(&self, on: bool) {
         self.win_e_on.store(on, Ordering::Relaxed);
+    }
+
+    /// Ctrl+Shift+Esc is to be taken ([`Shared::task_manager_on`]); it needs no other switch.
+    pub fn set_task_manager(&self, on: bool) {
+        self.task_manager_on.store(on, Ordering::Relaxed);
     }
 
     pub fn set_waker(&self, t: Thread) {
@@ -230,6 +238,10 @@ impl Shared {
 
     pub fn win_e_on(&self) -> bool {
         self.win_e_on.load(Ordering::Relaxed)
+    }
+
+    pub fn task_manager_on(&self) -> bool {
+        self.task_manager_on.load(Ordering::Relaxed)
     }
 
     pub fn digits_on(&self) -> bool {

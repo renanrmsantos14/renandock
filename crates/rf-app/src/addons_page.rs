@@ -187,7 +187,7 @@ fn task_manager_card(p: &Palette, cx: &mut App) -> AnyElement {
         p,
         L::Activity,
         t!("Windows Görev Yöneticisi yerine HyperTask'ı aç"),
-        Some(t!("Dock'taki \"Görev Yöneticisi\" HyperTask'ı açar. Windows'un Görev Yöneticisi ve Ctrl+Shift+Esc değişmez.")),
+        Some(t!("Dock'taki \"Görev Yöneticisi\" ve Ctrl+Shift+Esc, dock açıkken HyperTask'ı açar. Windows'un Görev Yöneticisi değişmez.")),
         sw("hypertask-for-task-manager", p, on, |s, v| s.hypertask_for_task_manager = v),
     )
 }

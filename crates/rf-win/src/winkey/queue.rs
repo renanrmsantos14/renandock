@@ -21,6 +21,8 @@ pub enum Posted {
     Lost,
     /// A chord of ours (Win+E, Win+D, Win+Shift+S) was pressed and its key was taken.
     WinCombo(Combo),
+    /// Ctrl+Shift+Esc was pressed and its Esc was taken: open the task manager the dock offers.
+    TaskManager,
 }
 
 const CODE_START: u32 = 1;
@@ -30,6 +32,8 @@ const CODE_COMBO_DESKTOP: u32 = 4;
 const CODE_COMBO_SNIP: u32 = 5;
 /// Win+1 .. Win+9: this and the eight after it.
 const CODE_COMBO_APP: u32 = 6;
+/// (after Win+1 .. Win+9, which end at 14)
+const CODE_TASK_MANAGER: u32 = 15;
 const CODE_CHORD: u32 = 0x10;
 
 fn effect_code(e: Effect) -> u32 {
@@ -71,6 +75,7 @@ impl Posted {
             Posted::WinCombo(Combo::Desktop) => CODE_COMBO_DESKTOP,
             Posted::WinCombo(Combo::Snip) => CODE_COMBO_SNIP,
             Posted::WinCombo(Combo::App(n)) => CODE_COMBO_APP + u32::from(n.min(8)),
+            Posted::TaskManager => CODE_TASK_MANAGER,
             Posted::Chord { effect, seq } => (u32::from(seq) << 16) | (CODE_CHORD + effect_code(effect)),
         }
     }
@@ -83,6 +88,7 @@ impl Posted {
             CODE_COMBO_DESKTOP => Some(Posted::WinCombo(Combo::Desktop)),
             CODE_COMBO_SNIP => Some(Posted::WinCombo(Combo::Snip)),
             c @ CODE_COMBO_APP..=14 => Some(Posted::WinCombo(Combo::App((c - CODE_COMBO_APP) as u8))),
+            CODE_TASK_MANAGER => Some(Posted::TaskManager),
             c if c >= CODE_CHORD => effect_of(c - CODE_CHORD).map(|effect| Posted::Chord { effect, seq: (v >> 16) as u16 }),
             _ => None,
         }
@@ -177,6 +183,7 @@ mod tests {
         assert_eq!(Posted::decode(Posted::WinCombo(Combo::Explorer).encode()), Some(Posted::WinCombo(Combo::Explorer)));
         assert_eq!(Posted::decode(Posted::WinCombo(Combo::Desktop).encode()), Some(Posted::WinCombo(Combo::Desktop)));
         assert_eq!(Posted::decode(Posted::WinCombo(Combo::Snip).encode()), Some(Posted::WinCombo(Combo::Snip)));
+        assert_eq!(Posted::decode(Posted::TaskManager.encode()), Some(Posted::TaskManager));
         for effect in every_effect() {
             for seq in [0u16, 1, 2, 40_000, u16::MAX] {
                 let p = Posted::Chord { effect, seq };

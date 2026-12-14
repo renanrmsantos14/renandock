@@ -23,6 +23,10 @@
 //!    alone down before it (or of S, with Shift also down and nothing else), is swallowed and posted; its auto-repeats are swallowed; its release is swallowed because its press was (also after the
 //!    layer stood down); ONE mask key is sent for the hold, so that Windows' own Start does not open when the Windows key comes up
 //!    (the system never saw a key between the press and the release). The Windows key itself is still never swallowed.
+//! 9. Ctrl+Shift+Esc (`Shared::task_manager_on`): the press of Esc with Ctrl and Shift down, and no Alt or Windows key, is swallowed
+//!    and posted, so that Windows' Task Manager does not start and the dock opens the HyperTask add-on instead; its repeats and release
+//!    are swallowed because its press was; ONE mask key goes in, so that a Ctrl+Shift keyboard-layout switch does not fire on the
+//!    release of the modifiers (the system never saw a key between). Ctrl and Shift themselves pass.
 
 use std::sync::Arc;
 
@@ -32,7 +36,7 @@ use super::queue::Posted;
 use super::service::KeyProbe;
 use super::shared::{Shared, Tracked};
 use crate::switcher::chord::{Chord, Effect, Key};
-use crate::switcher::hook::{LLKHF_ALTDOWN, RawKey, VK_LMENU, VK_MENU, VK_RMENU, translate};
+use crate::switcher::hook::{LLKHF_ALTDOWN, RawKey, VK_ESCAPE, VK_LMENU, VK_MENU, VK_RMENU, translate};
 
 /// Which tracked keys reached the system, one flag each.
 #[derive(Clone, Copy, Debug, Default)]
@@ -61,6 +65,8 @@ pub struct KeyLayer {
     held: Held,
     /// The keys of Win+E, Win+D and Win+Shift+S whose press was swallowed and whose release is still to come: `[E, D, S]`.
     combo_down: [bool; 12],
+    /// The Esc of Ctrl+Shift+Esc was taken and its release is still to come.
+    esc_taken: bool,
     /// The mask key was sent for the current Windows-key hold because a chord of ours took a key.
     combo_masked: bool,
     /// The keyboard's own state, asked once at the press of E or D (see `on_event`); `None` in the layer's unit tests that do not need it.
@@ -79,6 +85,7 @@ impl KeyLayer {
             given_up: false,
             held: Held { lwin: win_left, rwin: win_right, ..Held::default() },
             combo_down: [false; 12],
+            esc_taken: false,
             combo_masked: false,
             probe: None,
         }
@@ -121,6 +128,27 @@ impl KeyLayer {
                     // an auto-repeat of this one and passes to the focused program
                     self.win.feed(k.vk, false, false, false);
                 }
+                return !log_only;
+            }
+        }
+
+        // ---- Ctrl+Shift+Esc (rule 9). A full-screen program does not stand it down: the user asked for this task manager.
+        // (another key pressed ends the hold: Esc's release may never reach the hook, e.g. when Windows' own elevated Task Manager came
+        // up first and took the keyboard, and the next plain Esc must not be taken for a repeat)
+        if self.esc_taken && k.down && k.vk != VK_ESCAPE && !k.injected() {
+            self.esc_taken = false;
+        }
+        if k.vk == VK_ESCAPE && !k.injected() {
+            if self.esc_taken {
+                if !k.down {
+                    self.esc_taken = false;
+                }
+                return !log_only;
+            }
+            if k.down && self.shared.task_manager_on() && !stale && k.mods.ctrl() && k.mods.shift() && k.flags & LLKHF_ALTDOWN == 0 && !self.win.any_down() {
+                self.esc_taken = true;
+                self.send_mask(log_only);
+                self.shared.post(Posted::TaskManager);
                 return !log_only;
             }
         }
@@ -1192,5 +1220,105 @@ mod tests {
         assert!(!r.feed.push_raw(KEY_S, SCAN_S, LLKHF_INJECTED, false));
         assert_eq!(r.posted(), vec![]);
         assert_eq!(r.mask.sent(), 0);
+    }
+
+    // ---------------------------------------------------------------- Ctrl+Shift+Esc (rule 9)
+
+    const SCAN_ESC: u32 = 0x01;
+    const SCAN_CTRL: u32 = 0x1D;
+
+    fn task_manager_rig(log_only: bool) -> Rig {
+        let r = rig_with(false, false, log_only);
+        r.shared.set_task_manager(true);
+        r
+    }
+
+    impl Rig {
+        /// Ctrl down, Shift down, Esc down (and one auto-repeat), Esc up, Shift up, Ctrl up: whether each event was swallowed.
+        fn ctrl_shift_esc(&mut self) -> Vec<bool> {
+            vec![
+                self.key(VK_LCONTROL, SCAN_CTRL, true, false),
+                self.key(VK_LSHIFT, SCAN_SHIFT, true, false),
+                self.key(ESC, SCAN_ESC, true, false),
+                self.key(ESC, SCAN_ESC, true, false),
+                self.key(ESC, SCAN_ESC, false, false),
+                self.key(VK_LSHIFT, SCAN_SHIFT, false, false),
+                self.key(VK_LCONTROL, SCAN_CTRL, false, false),
+            ]
+        }
+    }
+
+    #[test]
+    fn ctrl_shift_esc_takes_the_esc_its_repeat_and_release_posts_once_masks_once_and_lets_the_modifiers_pass() {
+        let mut r = task_manager_rig(false);
+        assert_eq!(r.ctrl_shift_esc(), vec![false, false, true, true, true, false, false]);
+        assert_eq!(r.posted(), vec![Posted::TaskManager]);
+        assert_eq!(r.mask.sent(), 1, "a Ctrl+Shift keyboard-layout switch must not fire on the modifiers' release");
+        // a plain Esc afterwards is the program's
+        assert!(!r.key(ESC, SCAN_ESC, true, false));
+        assert!(!r.key(ESC, SCAN_ESC, false, false));
+        assert_eq!(r.posted(), vec![]);
+    }
+
+    #[test]
+    fn with_the_setting_off_ctrl_shift_esc_is_windows_own() {
+        let mut r = rig_with(true, true, false);
+        assert!(r.ctrl_shift_esc().iter().all(|s| !s));
+        assert_eq!((r.posted(), r.mask.sent()), (vec![], 0));
+    }
+
+    #[test]
+    fn ctrl_esc_shift_esc_alt_and_injected_presses_are_not_the_chord() {
+        let mut r = task_manager_rig(false);
+        // Ctrl+Esc (Windows' Start) and Shift+Esc
+        for (vk, scan) in [(VK_LCONTROL, SCAN_CTRL), (VK_LSHIFT, SCAN_SHIFT)] {
+            r.key(vk, scan, true, false);
+            assert!(!r.key(ESC, SCAN_ESC, true, false));
+            assert!(!r.key(ESC, SCAN_ESC, false, false));
+            r.key(vk, scan, false, false);
+        }
+        // Ctrl+Shift+Alt+Esc
+        r.key(VK_LCONTROL, SCAN_CTRL, true, false);
+        r.key(VK_LSHIFT, SCAN_SHIFT, true, false);
+        assert!(!r.key(ESC, SCAN_ESC, true, true));
+        assert!(!r.key(ESC, SCAN_ESC, false, true));
+        // injected Ctrl+Shift+Esc (a program sent it)
+        assert!(!r.feed.push_raw(ESC, SCAN_ESC, LLKHF_INJECTED, true));
+        assert!(!r.feed.push_raw(ESC, SCAN_ESC, LLKHF_INJECTED, false));
+        assert_eq!((r.posted(), r.mask.sent()), (vec![], 0));
+    }
+
+    #[test]
+    fn a_stale_heartbeat_leaves_ctrl_shift_esc_to_windows_but_a_taken_esc_still_has_its_release_taken() {
+        let mut r = task_manager_rig(false);
+        r.key(VK_LCONTROL, SCAN_CTRL, true, false);
+        r.key(VK_LSHIFT, SCAN_SHIFT, true, false);
+        assert!(r.key(ESC, SCAN_ESC, true, false));
+        r.clock.set(r.clock.now_ms() + STALE_AFTER_MS + 1);
+        assert!(r.key(ESC, SCAN_ESC, false, false), "a key that was swallowed down never comes up in the program");
+        assert!(!r.key(ESC, SCAN_ESC, true, false), "stale: fail open");
+        assert!(!r.key(ESC, SCAN_ESC, false, false));
+        assert_eq!(r.posted(), vec![Posted::TaskManager]);
+    }
+
+    #[test]
+    fn a_lost_esc_release_is_forgotten_at_the_next_other_key_and_a_plain_esc_then_passes() {
+        let mut r = task_manager_rig(false);
+        r.key(VK_LCONTROL, SCAN_CTRL, true, false);
+        r.key(VK_LSHIFT, SCAN_SHIFT, true, false);
+        assert!(r.key(ESC, SCAN_ESC, true, false));
+        r.key(VK_LSHIFT, SCAN_SHIFT, false, false);
+        r.key(VK_LCONTROL, SCAN_CTRL, false, false);
+        assert!(!r.key(A, 0x1E, true, false));
+        assert!(!r.key(A, 0x1E, false, false));
+        assert!(!r.key(ESC, SCAN_ESC, true, false), "the Esc release was never seen; this plain press is the program's");
+        assert!(!r.key(ESC, SCAN_ESC, false, false));
+    }
+
+    #[test]
+    fn in_log_only_mode_ctrl_shift_esc_is_posted_and_nothing_is_swallowed_or_sent() {
+        let mut r = task_manager_rig(true);
+        assert!(r.ctrl_shift_esc().iter().all(|s| !s));
+        assert_eq!((r.posted(), r.mask.sent()), (vec![Posted::TaskManager], 0));
     }
 }

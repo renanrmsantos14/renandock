@@ -2569,5 +2569,5 @@ pub const EN: &[(&str, &str)] = &[
     ("{time} saatine kadar ertelendi", "snoozed until {time}"),
     ("Görev yöneticisi: işlemler, performans grafikleri ve hizmetler; RenanDock'ın temasıyla açılır", "Task manager: processes, performance charts and services; opens in RenanDock's theme"),
     ("Windows Görev Yöneticisi yerine HyperTask'ı aç", "Open HyperTask instead of Windows' Task Manager"),
-    ("Dock'taki \"Görev Yöneticisi\" HyperTask'ı açar. Windows'un Görev Yöneticisi ve Ctrl+Shift+Esc değişmez.", "The dock's \"Task Manager\" opens HyperTask. Windows' Task Manager and Ctrl+Shift+Esc stay as they are."),
+    ("Dock'taki \"Görev Yöneticisi\" ve Ctrl+Shift+Esc, dock açıkken HyperTask'ı açar. Windows'un Görev Yöneticisi değişmez.", "The dock's \"Task Manager\" and Ctrl+Shift+Esc open HyperTask while the dock runs. Windows' Task Manager itself stays as it is."),
 ];
