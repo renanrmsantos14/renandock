@@ -7,8 +7,12 @@
 //!
 //! This module does the same on its own thread (never the UI or shell STA thread: the app is
 //! given a moment to release its handles while the system waits for our answer):
-//! - one notification handle per non-system volume, re-synced when drives come and go;
-//! - on a removal query: close our handle, call the app, wait (bounded) for its ack, allow;
+//! - one notification per non-system volume, re-synced when drives come and go. The root is open only while it is registered:
+//!   Explorer's "Eject" on a memory card or a camera locks the volume without any removal query, and one open handle on the
+//!   root, ours, is enough to refuse that lock ("the drive is in use");
+//! - on a removal query: drop our notification, call the app, wait (bounded) for its ack, allow;
+//! - on a volume lock (`GUID_IO_VOLUME_LOCK`): drop our notification too; on a removable drive or a disc, also call the app the
+//!   same way. A fixed disk is locked by chkdsk and the like, not to be taken out: the app's panes on it stay;
 //! - removal failed (someone else still uses it): register again.
 
 use std::collections::HashMap;
@@ -24,29 +28,25 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DBT_DEVICEARRIVAL, DBT_DEVICEQUERYREMOVE, DBT_DEVICEQUERYREMOVEFAILED, DBT_DEVICEREMOVECOMPLETE,
+    CreateWindowExW, DBT_CUSTOMEVENT, DBT_DEVICEARRIVAL, DBT_DEVICEQUERYREMOVE, DBT_DEVICEQUERYREMOVEFAILED, DBT_DEVICEREMOVECOMPLETE,
     DBT_DEVICEREMOVEPENDING, DBT_DEVTYP_HANDLE, DEV_BROADCAST_HANDLE, DEV_BROADCAST_HDR, DEVICE_NOTIFY_WINDOW_HANDLE,
-    DefWindowProcW, DispatchMessageW, GetMessageW, HDEVNOTIFY, MSG, RegisterClassW, RegisterDeviceNotificationW,
+    DefWindowProcW, DispatchMessageW, GUID_IO_VOLUME_LOCK, GetMessageW, HDEVNOTIFY, MSG, RegisterClassW, RegisterDeviceNotificationW,
     SetTimer, TranslateMessage, UnregisterDeviceNotification, WM_DEVICECHANGE, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW,
     WS_POPUP,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{GUID, PCWSTR, w};
 
 use crate::wide::wide;
 
-/// Called on the removal thread with the drive letter and an ack sender; send (or drop) the
-/// ack once the app has let go of everything on that drive.
+/// Called on the removal thread with the drive letter (on a removal query and on a volume lock)
+/// and an ack sender; send (or drop) the ack once the app has let go of everything on that drive.
 type OnQuery = Box<dyn Fn(char, Sender<()>) + Send>;
-
-struct Reg {
-    handle: isize,
-    notify: isize,
-}
 
 #[derive(Default)]
 struct State {
     hwnd: isize,
-    regs: HashMap<char, Reg>,
+    /// The notification (`HDEVNOTIFY`) of each watched drive.
+    regs: HashMap<char, isize>,
     /// Letters released for a pending removal: not re-registered until it completes, fails,
     /// or the grace period passes (re-opening a handle now would block the eject again).
     released: HashMap<char, Instant>,
@@ -142,14 +142,19 @@ fn sync(hwnd: HWND) {
     }
 }
 
+/// `GetDriveTypeW`: 2 removable, 3 fixed, 5 optical.
+fn drive_type(letter: char) -> u32 {
+    let root = wide(&format!("{letter}:\\"));
+    unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) }
+}
+
 /// `Ok(None)`: nothing to watch now (not a local disk, an empty card reader: try again later);
 /// `Err`: the volume refuses to be watched.
-fn register(hwnd: HWND, letter: char) -> Result<Option<Reg>, ()> {
+fn register(hwnd: HWND, letter: char) -> Result<Option<isize>, ()> {
     let root = format!("{letter}:\\");
     let rw = wide(&root);
     // removable, fixed (USB disks report as fixed), optical; not network/RAM/unknown
-    let t = unsafe { GetDriveTypeW(PCWSTR(rw.as_ptr())) };
-    if !matches!(t, 2 | 3 | 5) {
+    if !matches!(drive_type(letter), 2 | 3 | 5) {
         return Ok(None);
     }
     unsafe {
@@ -170,26 +175,27 @@ fn register(hwnd: HWND, letter: char) -> Result<Option<Reg>, ()> {
             dbch_handle: h,
             ..Default::default()
         };
-        match RegisterDeviceNotificationW(HANDLE(hwnd.0), &mut filter as *mut _ as *const _, DEVICE_NOTIFY_WINDOW_HANDLE) {
-            Ok(n) => Ok(Some(Reg { handle: h.0 as isize, notify: n.0 as isize })),
+        let notify = RegisterDeviceNotificationW(HANDLE(hwnd.0), &mut filter as *mut _ as *const _, DEVICE_NOTIFY_WINDOW_HANDLE);
+        // (the notification outlives the handle)
+        let _ = CloseHandle(h);
+        match notify {
+            Ok(n) => Ok(Some(n.0 as isize)),
             Err(e) => {
                 log::info!("{letter}: can't watch for removal ({e}), not trying again");
-                let _ = CloseHandle(h);
                 Err(())
             }
         }
     }
 }
 
-fn unregister(r: Reg) {
+fn unregister(notify: isize) {
     unsafe {
-        let _ = UnregisterDeviceNotification(HDEVNOTIFY(r.notify as *mut _));
-        let _ = CloseHandle(HANDLE(r.handle as *mut _));
+        let _ = UnregisterDeviceNotification(HDEVNOTIFY(notify as *mut _));
     }
 }
 
-fn letter_for(handle: isize, notify: isize) -> Option<char> {
-    state().lock().regs.iter().find(|(_, r)| r.handle == handle || r.notify == notify).map(|(l, _)| *l)
+fn letter_for(notify: isize) -> Option<char> {
+    state().lock().regs.iter().find(|(_, n)| **n == notify).map(|(l, _)| *l)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -203,8 +209,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
+/// Drops our notification for the drive and keeps `sync` off it for the grace period.
+fn let_go(letter: char) {
+    let mut st = state().lock();
+    if let Some(n) = st.regs.remove(&letter) {
+        unregister(n);
+    }
+    st.released.insert(letter, Instant::now());
+}
+
+/// Has the app let go of the drive, and waits (bounded) until it did.
+fn ask_app(letter: char) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(cb) = CALLBACK.get().and_then(|c| c.lock().as_ref().map(|f| f as *const OnQuery)) {
+        // SAFETY: the callback is never replaced or dropped once set
+        unsafe { (*cb)(letter, tx) };
+        if rx.recv_timeout(APP_WAIT).is_ok() {
+            std::thread::sleep(SETTLE);
+        }
+    }
+}
+
 fn on_device_change(hwnd: HWND, event: u32, lp: LPARAM) -> LRESULT {
-    let handle_info = || -> Option<(isize, isize)> {
+    // the watched drive the event is about, and the event's own id
+    let about = || -> Option<(char, GUID)> {
         if lp.0 == 0 {
             return None;
         }
@@ -213,28 +241,24 @@ fn on_device_change(hwnd: HWND, event: u32, lp: LPARAM) -> LRESULT {
             return None;
         }
         let h = unsafe { &*(lp.0 as *const DEV_BROADCAST_HANDLE) };
-        Some((h.dbch_handle.0 as isize, h.dbch_hdevnotify.0 as isize))
+        Some((letter_for(h.dbch_hdevnotify.0 as isize)?, h.dbch_eventguid))
     };
     match event {
         DBT_DEVICEQUERYREMOVE => {
-            if let Some(letter) = handle_info().and_then(|(h, n)| letter_for(h, n)) {
-                {
-                    let mut st = state().lock();
-                    if let Some(r) = st.regs.remove(&letter) {
-                        unregister(r);
-                    }
-                    st.released.insert(letter, Instant::now());
-                }
-                let (tx, rx) = std::sync::mpsc::channel();
-                if let Some(cb) = CALLBACK.get().and_then(|c| c.lock().as_ref().map(|f| f as *const OnQuery)) {
-                    // SAFETY: the callback is never replaced or dropped once set
-                    unsafe { (*cb)(letter, tx) };
-                    if rx.recv_timeout(APP_WAIT).is_ok() {
-                        std::thread::sleep(SETTLE);
-                    }
-                }
+            if let Some((letter, _)) = about() {
+                let_go(letter);
+                ask_app(letter);
             }
             LRESULT(1) // allow
+        }
+        DBT_CUSTOMEVENT => {
+            if let Some((letter, GUID_IO_VOLUME_LOCK)) = about() {
+                let_go(letter);
+                if matches!(drive_type(letter), 2 | 5) {
+                    ask_app(letter);
+                }
+            }
+            LRESULT(1)
         }
         DBT_DEVICEQUERYREMOVEFAILED => {
             // someone else still holds the drive: it stays, watch it again
@@ -262,32 +286,124 @@ mod tests {
     use super::*;
     use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
 
-    /// Simulates the system's removal query for one registered volume: the app callback runs,
-    /// our handle is closed, and a failed removal registers the volume again.
-    #[test]
-    fn query_remove_releases_and_failed_removal_reregisters() {
-        let (seen_tx, seen_rx) = std::sync::mpsc::channel::<char>();
-        let seen_tx = Mutex::new(seen_tx);
-        if let Some(ready) = start_inner(move |l, ack| {
-            let _ = seen_tx.lock().send(l);
+    /// One test at a time: the watch is one per process.
+    static ONE: Mutex<()> = Mutex::new(());
+    /// The letters the app was asked to let go of.
+    static SEEN: Mutex<Vec<char>> = Mutex::new(Vec::new());
+
+    fn watch() {
+        if let Some(ready) = start_inner(|l, ack| {
+            SEEN.lock().push(l);
             let _ = ack.send(());
         }) {
             let _ = ready.recv_timeout(Duration::from_secs(5));
         }
+    }
+
+    fn diskpart(script: &str) -> bool {
+        use std::os::windows::process::CommandExt;
+        let file = std::env::temp_dir().join(format!("rf-removal-{}.txt", std::process::id()));
+        std::fs::write(&file, script).unwrap();
+        let out = std::process::Command::new("diskpart").arg("/s").arg(&file).creation_flags(0x0800_0000).output().unwrap();
+        let _ = std::fs::remove_file(&file);
+        if !out.status.success() {
+            eprintln!("diskpart: {}", String::from_utf8_lossy(&out.stdout));
+        }
+        out.status.success()
+    }
+
+    /// Detaches and deletes the virtual disk, also when the test fails.
+    struct Vhd(std::path::PathBuf);
+    impl Drop for Vhd {
+        fn drop(&mut self) {
+            diskpart(&format!("select vdisk file=\"{}\"\r\ndetach vdisk\r\n", self.0.display()));
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// Explorer's "Eject" on a card or a camera: a real FAT32 volume we watch can be locked. Needs an
+    /// administrator (a virtual disk), so it runs on the CI only.
+    #[test]
+    fn a_watched_volume_can_be_locked_for_eject() {
+        use windows::Win32::System::IO::DeviceIoControl;
+        use windows::Win32::System::Ioctl::FSCTL_LOCK_VOLUME;
+        if std::env::var_os("GITHUB_ACTIONS").is_none() {
+            eprintln!("needs an administrator; CI only");
+            return;
+        }
+        let _one = ONE.lock();
+        watch();
+        let letter = 'R';
+        let vhd = Vhd(std::env::temp_dir().join(format!("rf-removal-{}.vhd", std::process::id())));
+        assert!(diskpart(&format!(
+            "create vdisk file=\"{}\" maximum=100 type=expandable\r\nattach vdisk\r\ncreate partition primary\r\nformat fs=fat32 quick\r\nassign letter={letter}\r\n",
+            vhd.0.display()
+        )));
+        let t = Instant::now();
+        while !registered().contains(&letter) {
+            assert!(t.elapsed() < Duration::from_secs(30), "the new volume is watched");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        SEEN.lock().clear();
+        let open = |path: String, access, flags| {
+            let path = wide(&path);
+            let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+            unsafe { CreateFileW(PCWSTR(path.as_ptr()), access, share, None, OPEN_EXISTING, flags, None) }.unwrap()
+        };
+        let vol = open(format!("\\\\.\\{letter}:"), 0xC000_0000, Default::default());
+        let lock = |vol| unsafe { DeviceIoControl(vol, FSCTL_LOCK_VOLUME, None, 0, None, 0, None, None) }.is_ok();
+        // (a scanner may look at a new volume for a moment: its handle is not ours)
+        let t = Instant::now();
+        let mut locked = lock(vol);
+        while !locked && t.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(100));
+            locked = lock(vol);
+        }
+        // (written past the test harness' capture: how soon the lock went through matters to Explorer's own retries)
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("volume lock: {locked} after {:?}\n", t.elapsed()).as_bytes());
+        // (closing the volume's handle unlocks it)
+        unsafe {
+            let _ = CloseHandle(vol);
+        }
+        // the control: one plain handle on the root, as the one we used to keep, is enough to refuse the lock
+        let root = open(format!("{letter}:\\"), 0, FILE_FLAG_BACKUP_SEMANTICS);
+        let vol = open(format!("\\\\.\\{letter}:"), 0xC000_0000, Default::default());
+        let locked_while_held = lock(vol);
+        unsafe {
+            let _ = CloseHandle(vol);
+            let _ = CloseHandle(root);
+        }
+        assert!(locked, "the volume can be locked while we watch it");
+        assert!(!SEEN.lock().contains(&letter), "a fixed disk's lock does not send the panes Home");
+        assert!(!locked_while_held, "a held root refuses the lock");
+        // the next test must not pick this volume: wait until the watch has forgotten it
+        drop(vhd);
+        let t = Instant::now();
+        while registered().contains(&letter) {
+            assert!(t.elapsed() < Duration::from_secs(30), "the detached volume is forgotten");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Simulates the system's removal query for one registered volume: the app callback runs,
+    /// our notification is dropped, and a failed removal registers the volume again.
+    #[test]
+    fn query_remove_releases_and_failed_removal_reregisters() {
+        let _one = ONE.lock();
+        watch();
+        SEEN.lock().clear();
         let regs = registered();
         let Some(&letter) = regs.first() else {
             eprintln!("no non-system volume on this machine; skipped");
             return;
         };
-        let (hwnd, handle, notify) = {
+        let (hwnd, notify) = {
             let st = state().lock();
-            let r = &st.regs[&letter];
-            (st.hwnd, r.handle, r.notify)
+            (st.hwnd, st.regs[&letter])
         };
         let mut msg = DEV_BROADCAST_HANDLE {
             dbch_size: std::mem::size_of::<DEV_BROADCAST_HANDLE>() as u32,
             dbch_devicetype: DBT_DEVTYP_HANDLE.0,
-            dbch_handle: HANDLE(handle as *mut _),
             dbch_hdevnotify: HDEVNOTIFY(notify as *mut _),
             ..Default::default()
         };
@@ -296,8 +412,8 @@ mod tests {
             SendMessageW(hwnd, WM_DEVICECHANGE, Some(WPARAM(DBT_DEVICEQUERYREMOVE as usize)), Some(LPARAM(&mut msg as *mut _ as isize)))
         };
         assert_eq!(r.0, 1, "removal allowed");
-        assert_eq!(seen_rx.recv_timeout(Duration::from_secs(1)).unwrap(), letter);
-        assert!(!registered().contains(&letter), "handle released");
+        assert_eq!(SEEN.lock().iter().filter(|l| **l == letter).count(), 1, "the app was asked once");
+        assert!(!registered().contains(&letter), "notification dropped");
         // the periodic sync must not grab it again while the removal is pending
         unsafe { SendMessageW(hwnd, WM_TIMER, Some(WPARAM(1)), Some(LPARAM(0))) };
         assert!(!registered().contains(&letter));
